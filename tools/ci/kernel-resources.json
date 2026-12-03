@@ -444,11 +444,20 @@
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_111k_moe_gu_ggILi1ELi2304ELi16ELi16EEEvPKhPKfS6_PKiSA_SA_SA_SA_Pfii": {
    "max_scratch": 32
   },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 36
+  },
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0EEEvNS3_6PfArgsE": {
    "max_scratch": 20
   },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1EEEvNS3_6PfArgsE": {
    "max_scratch": 20
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
   },
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_12ia16attn_decode_rowsILi4ELi4EEEvNS2_8AttnArgsE": {
    "max_scratch": 44

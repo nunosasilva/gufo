@@ -42,6 +42,10 @@ struct Args {
   bool single = false;  // feed one token per Forward call (the decode path)
   std::size_t n = 1024;
   std::uint32_t ctx = 0;
+  // The fp16 storage is the reference these dumps are compared against; the
+  // model's shipping default is Q8_0, which --kv-dtype q8_0 selects.
+  gufo::models::inkling2::KvDtype kv_dtype =
+      gufo::models::inkling2::KvDtype::kF16;
 };
 
 bool ReadFile(const std::string& path, std::string* out) {
@@ -90,7 +94,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "bad --lora-scale %s\n", v.c_str());
         return 2;
       }
-    } else if (k == "--ctx")
+    } else if (k == "--kv-dtype")
+      a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+    else if (k == "--ctx")
       a.ctx =
           static_cast<std::uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
     else {
@@ -182,7 +188,8 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   const std::uint32_t ctx =
       a.ctx ? a.ctx : static_cast<std::uint32_t>(ids.size() + 16);
-  auto engine = gufo::models::inkling2::Engine::Create(reader, ctx, &err);
+  auto engine =
+      gufo::models::inkling2::Engine::Create(reader, ctx, &err, a.kv_dtype);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
