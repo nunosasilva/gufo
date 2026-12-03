@@ -5,7 +5,7 @@
 // attention residuals, loop message controllers, short convolutions,
 // content-conditioned relative-bias attention with sinks, sigmoid-routed MoE
 // and the softcapped LM head. F32 activations; weights stay in their file
-// formats; KV is f16.
+// formats; the persistent K/V rows are f16 or Q8_0 (kv_layout.hpp).
 #pragma once
 
 #include <array>
@@ -35,6 +35,7 @@ class StateAccount;
 
 #include "src/models/inkling2/config.hpp"
 #include "src/models/inkling2/drafter.hpp"
+#include "src/models/inkling2/kv_layout.hpp"
 #include "src/models/inkling2/weights.hpp"
 
 namespace gufo::models::inkling2 {
@@ -161,11 +162,12 @@ private:
   mutable bool logits_stale_ = false;
   std::size_t vocab_ = 0;
   struct Slot {
-    void* k = nullptr;  // f16 [rows][1024]
-    void* v = nullptr;
+    void* k = nullptr;      // one row per token: f16 2,048 B or Q8_0 1,088 B
+    void* v = nullptr;      // (kv_layout.hpp); v is the same shape
     float* conv = nullptr;  // [6656][3]
     bool global = false;
     std::size_t rows = 0;  // global: max_context; SWA: ring size
+    std::size_t row_bytes = kKvF16RowBytes;  // of one K or V row
   };
   std::array<Slot, 48> slots_{};
   void* tbl_ = nullptr;  // device table of the 48 slots (fast::SlotEntry[48])
@@ -178,10 +180,11 @@ private:
 class Engine {
 public:
   /// Binds and uploads the weights of `reader` (must stay alive as long as the
-  /// Engine).
+  /// Engine). `kv_dtype` selects the persistent K/V rows; it defaults to the
+  /// model's shipping storage (Q8_0), which the runner also passes explicitly.
   [[nodiscard]] static std::unique_ptr<Engine> Create(
       std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-      std::string* error);
+      std::string* error, KvDtype kv_dtype = KvDtype::kQ8_0);
   ~Engine();
   ext::TextLoraRegistration RegisterLora(const std::string& path);
   [[nodiscard]] bool HasActiveLora() const {
@@ -192,6 +195,12 @@ public:
   bool InstallLora(Session&,
                    std::shared_ptr<const ext::TextLoraSelection>) const;
   [[nodiscard]] const ::gufo::hip::DeviceLoraModel& lora_model() const;
+
+  /// Storage of the persistent K/V rows (Engine::Create).
+  [[nodiscard]] KvDtype kv_dtype() const { return kv_dtype_; }
+  [[nodiscard]] std::size_t kv_row_bytes() const {
+    return KvRowBytes(kv_dtype_);
+  }
 
   [[nodiscard]] const Inkling2Config& config() const { return weights_.config; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
@@ -435,6 +444,7 @@ private:
   std::shared_ptr<const core::GgufReader> reader_;
   std::size_t weight_bytes_ = 0;
   std::uint32_t max_context_ = 0;
+  KvDtype kv_dtype_ = KvDtype::kF16;
   std::uint32_t ubatch_ = kUbatch;
   std::uint32_t ring_window_ = 1024;
   Tap tap_;
