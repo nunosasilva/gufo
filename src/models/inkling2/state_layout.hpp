@@ -1,8 +1,9 @@
 // Component layout of an Inkling 2 Mini session for Gufo's component cache.
 //
 // One session holds, per layer visit (48 of them), a K and a V row stream (8
-// heads x 128 = 1024 values; 2 KiB per row as fp16, 1088 B as Q8_0 -- see
-// kv_layout.hpp), and a short-convolution history. The 8 full-attention visits
+// heads x 128 = 1024 values; 2 KiB per row as fp16, 1088 B as Q8_0 or 576 B as
+// Q4_0 -- the planes may differ, see kv_layout.hpp), and a short-convolution
+// history. The 8 full-attention visits
 // are append rows (the whole history); the 40 sliding-window visits are window
 // rows (the last 1024). Everything else
 // (conv state, logits of the last token, position and block framing) is private
@@ -96,11 +97,15 @@ class StateLayout {
 public:
   /// `ring_rows`: rows of one sliding-window ring (at least window + chunk -
   /// 1, also for the drafter's windows). `drafter`: the drafter context the
-  /// session also holds. `kv_dtype`: storage of the target visits' rows (the
-  /// drafter's stay f16); it selects the K/V components' `row_bytes` and
-  /// `layout_version`.
+  /// session also holds. `storage`: the storage of the target visits' rows
+  /// (the drafter's stay f16); it selects the K/V components' `row_bytes` and
+  /// `layout_version`. Callers always pass it (the cache adapter passes the
+  /// engine's); the fp16 default is only here so that a component list can be
+  /// built before an engine exists, and a session that declares this layout
+  /// must have come from an engine of the same storage.
   StateLayout(const Inkling2Config& config, std::uint32_t ring_rows,
-              DraftShape drafter = {}, KvDtype kv_dtype = KvDtype::kF16);
+              DraftShape drafter = {},
+              KvStorage storage = {KvDtype::kF16, KvDtype::kF16});
 
   [[nodiscard]] std::span<const StateComponent> components() const {
     return components_;

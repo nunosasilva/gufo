@@ -50,16 +50,24 @@ int main(int argc, char** argv) {
   int decode = 64;
   unsigned ctx = 32768;
   // The model default; --kv-dtype f16 is the reference.
-  gufo::models::inkling2::KvDtype kv_dtype =
-      gufo::models::inkling2::KvDtype::kQ8_0;
+  gufo::models::inkling2::KvStorage kv_storage = {
+      gufo::models::inkling2::KvDtype::kQ8_0,
+      gufo::models::inkling2::KvDtype::kQ8_0};
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
-    else if (k == "--kv-dtype")
-      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else if (k == "--text")
+    else if (k == "--kv-dtype") {
+      // A rejected pair is a usage error, not an abort: the parser
+      // throws std::invalid_argument for a pair the kernels cannot run.
+      try {
+        kv_storage = gufo::models::inkling2::ParseKvStorage(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else if (k == "--text")
       text = next();
     else if (k == "--ids")
       ids_in = next();
@@ -141,7 +149,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto engine =
-      gufo::models::inkling2::Engine::Create(reader, ctx, &err, kv_dtype);
+      gufo::models::inkling2::Engine::Create(reader, ctx, &err, kv_storage);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;

@@ -104,7 +104,7 @@
       "providers": [
         "inkling2"
       ],
-      "help": "Storage of the persistent K/V cache rows: f16 or q8_0 (Q8_0 blocks keep 47% less KV in memory and move 47% less traffic); each model documents its default"
+      "help": "Storage of the persistent K/V cache rows: f16/f16, q8_0/q8_0, q4_0/q4_0 or q8_0/q4_0 (a bare f16, q8_0 or q4_0 sets both planes); each model documents its default"
     }
   ],
   "targets": {

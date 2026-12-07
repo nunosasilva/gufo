@@ -1,6 +1,6 @@
 {
  "schema": "gufo.kernel-resources.v1",
- "note": "Made from the release binary of gufo-runtime:latest (b722a61, Nix, ROCm 7.2.3, AMD clang 22). The kernels in this file use scratch by design. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/gufo --write-baseline tools/ci/kernel-resources.json --note TEXT",
+ "note": "Made from the release binary of gufo-runtime:latest (b722a61, Nix, ROCm 7.2.3, AMD clang 22). The kernels in this file use scratch by design. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/gufo --write-baseline tools/ci/kernel-resources.json --note TEXT The inkling2 attn_prefill_db family gained a second plane parameter when the K/V cache learned Q4_0 (template<int NTT, int KT, bool REV, int KD, int VD>): that renamed the three cells the file carried and added eight, for 11 listed of the 12 instantiations (the fp16 NTT = 4 cell spills nothing on this host and needs no entry). All 11 values are PROVISIONAL, each measured for that exact cell on gfx1151 with ROCm 10.1 because the pinned toolchain is not installed there, and must be re-derived before this file is trusted again.",
  "default_max_scratch": 0,
  "allow": {
   "_ZL18quantize_mmq_nvfp4PKfPKiPvlllllll": {
@@ -459,14 +459,38 @@
   "_ZN4gufo3hip41Wave32FusedSSMInputProjectionsKernel_1RowILj4EEEvPKvNS_4core8GgmlTypeES3_S5_S3_S5_S3_S5_PKfPfS8_S8_S8_mmmm": {
    "max_scratch": 8
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELi1ELi1EEEvNS3_6PfArgsE": {
    "max_scratch": 36
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELi1ELi2EEEvNS3_6PfArgsE": {
+   "max_scratch": 40
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELi2ELi2EEEvNS3_6PfArgsE": {
+   "max_scratch": 36
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELi0ELi0EEEvNS3_6PfArgsE": {
+   "max_scratch": 20
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELi1ELi1EEEvNS3_6PfArgsE": {
    "max_scratch": 12
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELi1ELi2EEEvNS3_6PfArgsE": {
    "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELi2ELi2EEEvNS3_6PfArgsE": {
+   "max_scratch": 20
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELi0ELi0EEEvNS3_6PfArgsE": {
+   "max_scratch": 20
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELi1ELi1EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELi1ELi2EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELi2ELi2EEEvNS3_6PfArgsE": {
+   "max_scratch": 20
   },
   "_ZN4gufo6models9qwen3_asr3hip12_GLOBAL__N_120TextQkNormRoPEKernelILj128EEEvPfS5_S5_PKfS7_mjjjjffS5_S5_jj": {
    "max_scratch": 8

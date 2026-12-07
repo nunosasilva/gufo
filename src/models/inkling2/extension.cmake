@@ -166,3 +166,8 @@ if(TARGET inkling2_text_test)
   add_test(NAME inkling2.text COMMAND inkling2_text_test)
   set_tests_properties(inkling2.text PROPERTIES LABELS inkling2 SKIP_RETURN_CODE 77)
 endif()
+if(TARGET inkling2_kv_contract_test)
+  add_test(NAME inkling2.kv_contract COMMAND inkling2_kv_contract_test)
+  set_tests_properties(inkling2.kv_contract PROPERTIES
+    LABELS "gpu;inkling2" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()

@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
   bool chunks_only = false;
   std::string draft;  // drafter GGUF: its context is checkpointed too
   // The model default; --kv-dtype f16 is the reference.
-  i2::KvDtype kv_dtype = i2::KvDtype::kQ8_0;
+  i2::KvStorage kv_storage = {i2::KvDtype::kQ8_0, i2::KvDtype::kQ8_0};
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&] {
@@ -275,14 +275,22 @@ int main(int argc, char** argv) {
       chunks_only = true;
     else if (k == "--draft")
       draft = next();
-    else if (k == "--kv-dtype")
-      kv_dtype = i2::ParseKvDtype(next());
+    else if (k == "--kv-dtype") {
+      // A rejected pair is a usage error, not an abort: the parser
+      // throws std::invalid_argument for a pair the kernels cannot run.
+      try {
+        kv_storage = i2::ParseKvStorage(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    }
   }
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_cache_test --model GGUF --ids ids.bin [--n "
                  "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--draft "
-                 "DRAFT] [--kv-dtype f16|q8_0]\n");
+                 "DRAFT] [--kv-dtype f16|q8_0|q4_0|q8_0/q4_0|q4_0/q4_0]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);
@@ -306,7 +314,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto engine = i2::Engine::Create(
-      reader, static_cast<std::uint32_t>(n + tail + 512), &err, kv_dtype);
+      reader, static_cast<std::uint32_t>(n + tail + 512), &err, kv_storage);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;

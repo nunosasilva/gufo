@@ -57,7 +57,9 @@ int main(int argc, char** argv) {
   bool generic_loop = false;
   int prompt = 600, tokens = 48;
   // The model default; --kv-dtype f16 is the reference.
-  auto kv_dtype = gufo::models::inkling2::KvDtype::kQ8_0;
+  auto kv_storage =
+      gufo::models::inkling2::KvStorage{gufo::models::inkling2::KvDtype::kQ8_0,
+                                        gufo::models::inkling2::KvDtype::kQ8_0};
   double min_acceptance = 0.2;  // 63.5% on the built-in prompt (UD-Q4_K_XL)
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
@@ -78,9 +80,16 @@ int main(int argc, char** argv) {
       tokens = std::atoi(next().c_str());
     else if (k == "--min-acceptance")
       min_acceptance = std::atof(next().c_str());
-    else if (k == "--kv-dtype")
-      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else {
+    else if (k == "--kv-dtype") {
+      // A rejected pair is a usage error, not an abort: the parser
+      // throws std::invalid_argument for a pair the kernels cannot run.
+      try {
+        kv_storage = gufo::models::inkling2::ParseKvStorage(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown option %s\n", k.c_str());
       return 2;
     }
@@ -110,7 +119,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "open: %s\n", err.c_str());
     return 1;
   }
-  auto engine = Engine::Create(reader, 8192, &err, kv_dtype);
+  auto engine = Engine::Create(reader, 8192, &err, kv_storage);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;

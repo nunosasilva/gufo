@@ -42,10 +42,12 @@ struct Args {
   bool single = false;  // feed one token per Forward call (the decode path)
   std::size_t n = 1024;
   std::uint32_t ctx = 0;
-  // The fp16 storage is the reference these dumps are compared against; the
-  // model's shipping default is Q8_0, which --kv-dtype q8_0 selects.
-  gufo::models::inkling2::KvDtype kv_dtype =
-      gufo::models::inkling2::KvDtype::kF16;
+  // The default here is fp16, the reference these dumps are compared against.
+  // The model ships Q8_0; `--kv-dtype q8_0` selects it, `q4_0` and
+  // `q8_0/q4_0` the 4-bit storages.
+  gufo::models::inkling2::KvStorage kv_storage = {
+      gufo::models::inkling2::KvDtype::kF16,
+      gufo::models::inkling2::KvDtype::kF16};
 };
 
 bool ReadFile(const std::string& path, std::string* out) {
@@ -94,9 +96,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "bad --lora-scale %s\n", v.c_str());
         return 2;
       }
-    } else if (k == "--kv-dtype")
-      a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else if (k == "--ctx")
+    } else if (k == "--kv-dtype") {
+      // A rejected pair is a usage error, not an abort: the parser
+      // throws std::invalid_argument for a pair the kernels cannot run.
+      try {
+        a.kv_storage = gufo::models::inkling2::ParseKvStorage(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else if (k == "--ctx")
       a.ctx =
           static_cast<std::uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
     else {
@@ -189,7 +198,7 @@ int main(int argc, char** argv) {
   const std::uint32_t ctx =
       a.ctx ? a.ctx : static_cast<std::uint32_t>(ids.size() + 16);
   auto engine =
-      gufo::models::inkling2::Engine::Create(reader, ctx, &err, a.kv_dtype);
+      gufo::models::inkling2::Engine::Create(reader, ctx, &err, a.kv_storage);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
