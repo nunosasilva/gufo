@@ -2581,7 +2581,7 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
   id << "tokenizer_template_sha256=" << hasher.FinishHex() << '\n'
      << "template_impl=inkling2-cpp-renderer-v1\n"
      << "state_abi=" << kStateAbi << '\n'
-     << "kv_dtype=" << KvDtypeName(engine.kv_dtype())
+     << "kv_dtype=" << KvStorageName(engine.kv_storage())
      << "\nconv_dtype=f32\nlogits_dtype=f32\nlogits_vocab=" << c.n_vocab_text
      << '\n'
      << "loop=phys:" << c.n_phys << " visits:" << c.n_visits
@@ -2660,10 +2660,10 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
     // (docs/internal/models/inkling-2-mini/BENCHMARKS.md). `--kv-dtype f16`
     // keeps the fp16 cache this engine shipped before, which is bit-identical
     // across the exactness guarantees and remains the numerical reference.
-    KvDtype kv_dtype = KvDtype::kQ8_0;
+    KvStorage kv_storage = {KvDtype::kQ8_0, KvDtype::kQ8_0};
     if (const auto* value = ext::FindOption<std::string>(
             options.provider_options, "--kv-dtype")) {
-      kv_dtype = ParseKvDtype(*value);
+      kv_storage = ParseKvStorage(*value);
     }
     auto tok = ::inkling2::text::Tokenizer::CreateFromGguf(*reader, &why);
     if (!tok) {
@@ -2671,15 +2671,15 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
         *error = "inkling2: tokenizer: " + why;
       return nullptr;
     }
-    auto engine = Engine::Create(reader, max_context, &why, kv_dtype);
+    auto engine = Engine::Create(reader, max_context, &why, kv_storage);
     if (!engine) {
       if (error)
         *error = why;
       return nullptr;
     }
-    std::fprintf(stderr, "inkling2: KV cache %.*s (%zu B per row)\n",
-                 int(KvDtypeName(kv_dtype).size()),
-                 KvDtypeName(kv_dtype).data(), engine->kv_row_bytes());
+    std::fprintf(stderr, "inkling2: KV cache %s (K %zu B / V %zu B per row)\n",
+                 KvStorageName(kv_storage).c_str(), engine->kv_k_row_bytes(),
+                 engine->kv_v_row_bytes());
     if (dflash2 &&
         !engine->AttachDrafter(options.speculative.draft_model_path, &why)) {
       if (error)

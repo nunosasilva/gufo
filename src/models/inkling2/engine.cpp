@@ -169,9 +169,12 @@ struct Engine::Impl {
   Engine* eng = nullptr;
   const Inkling2Config* cfg = nullptr;
   const Inkling2Weights* w = nullptr;
-  /// 1 when the session slots hold Q8_0 K/V rows (Engine::kv_dtype).
-  [[nodiscard]] int kv8() const {
-    return eng->kv_dtype() == KvDtype::kQ8_0 ? 1 : 0;
+  /// The K and V plane dtypes of the session slots (Engine::kv_storage).
+  [[nodiscard]] int k_dtype() const {
+    return static_cast<int>(eng->kv_storage().k);
+  }
+  [[nodiscard]] int v_dtype() const {
+    return static_cast<int>(eng->kv_storage().v);
   }
   hipStream_t s = nullptr;
   // Prefill side stream for projections that run beside larger ones.
@@ -1310,7 +1313,8 @@ struct Engine::Impl {
       pa.kc = slot.k;
       pa.vc = slot.v;
       pa.qn = p_qn16;
-      pa.kv8 = kv8();
+      pa.k_dtype = k_dtype();
+      pa.v_dtype = v_dtype();
       pa.rn = p_rn;
       pa.bt = F.bt;
       pa.sink = Sb;
@@ -1869,7 +1873,8 @@ struct Engine::Impl {
       ka.ldd = 64;
       ka.cap = VCap(slot_idx);
       ka.ri = VRows();
-      ka.kv8 = kv8();
+      ka.k_dtype = k_dtype();
+      ka.v_dtype = v_dtype();
       if (verify_mode)
         fs::KvPrep(ds, ka, nb);
     }
@@ -1902,7 +1907,8 @@ struct Engine::Impl {
       }
       aa.qk_thr = cfg->qk_clip;
       aa.r_thr = cfg->rel_clip;
-      aa.kv8 = kv8();
+      aa.k_dtype = k_dtype();
+      aa.v_dtype = v_dtype();
       aa.tau_floor = static_cast<float>(cfg->log_scale_floor);
       aa.tau_alpha = cfg->log_scale_alpha;
       aa.ldp = kSProj;
@@ -2961,8 +2967,11 @@ bool Engine::InstallLora(
 
 std::unique_ptr<Engine> Engine::Create(
     std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-    std::string* error, KvDtype kv_dtype) {
+    std::string* error, KvStorage storage) {
   try {
+    // Validate the storage pair before anything is allocated: a bad pair used
+    // to fail at the first kernel launch, after the session state existed.
+    (void)KvStorageVersion(storage);
     auto e = std::unique_ptr<Engine>(new Engine());
     std::string why;
     auto bound = Inkling2Weights::Bind(*reader, &why);
@@ -2974,7 +2983,7 @@ std::unique_ptr<Engine> Engine::Create(
     e->weights_ = std::move(*bound);
     e->reader_ = std::move(reader);
     e->max_context_ = max_context;
-    e->kv_dtype_ = kv_dtype;
+    e->kv_storage_ = storage;
     int dev = 0;
     Check(hipGetDevice(&dev), "device");
     hipDeviceProp_t prop{};
@@ -3040,19 +3049,20 @@ void Engine::CalibrateDecodePrefetch() {
 Engine::StateLayout Engine::DeclareState() const {
   StateLayout layout;
   auto& state = layout.state;
-  const std::size_t kv_row = kv_row_bytes();
+  const std::size_t k_row = kv_k_row_bytes();
+  const std::size_t v_row = kv_v_row_bytes();
   const std::size_t draft_row = kDraftKvRowBytes;  // the drafter stays f16
   const std::size_t ring = ring_rows();
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
     if (weights_.config.global_layer[phys]) {
       // Global visits keep every position: rows backed as they are written.
-      layout.k[i] = state.Context({.row_bytes = kv_row, .rows = max_context_});
-      layout.v[i] = state.Context({.row_bytes = kv_row, .rows = max_context_});
+      layout.k[i] = state.Context({.row_bytes = k_row, .rows = max_context_});
+      layout.v[i] = state.Context({.row_bytes = v_row, .rows = max_context_});
     } else {
       // Window visits keep a ring of window + one ubatch rows.
-      layout.k[i] = state.Fixed(kv_row * ring);
-      layout.v[i] = state.Fixed(kv_row * ring);
+      layout.k[i] = state.Fixed(k_row * ring);
+      layout.v[i] = state.Fixed(v_row * ring);
     }
     layout.conv[i] =
         state.Fixed(static_cast<std::size_t>(kConvChannels) * 3 * 4);
@@ -3101,7 +3111,8 @@ std::unique_ptr<Session> Engine::NewSession() {
     auto& sl = s->slots_[i];
     sl.global = weights_.config.global_layer[phys];
     sl.rows = sl.global ? max_context_ : ring;
-    sl.row_bytes = kv_row_bytes();
+    sl.k_row_bytes = kv_k_row_bytes();
+    sl.v_row_bytes = kv_v_row_bytes();
     sl.k = state.data(layout.k[i]);
     sl.v = state.data(layout.v[i]);
     sl.conv = state.data<float>(layout.conv[i]);

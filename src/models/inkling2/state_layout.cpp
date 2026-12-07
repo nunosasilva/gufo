@@ -24,7 +24,7 @@ DraftShape DraftShape::Of(const Drafter* drafter) {
 }
 
 StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
-                         DraftShape drafter, KvDtype kv_dtype)
+                         DraftShape drafter, KvStorage storage)
     : ring_rows_(ring_rows),
       logits_bytes_(std::size_t{c.n_vocab_text} * 4),
       vocab_(c.n_vocab_text),
@@ -34,10 +34,14 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
     throw std::invalid_argument(
         "inkling2: sliding-window ring smaller than a checkpoint keeps");
   cache::Rows window = kWindowRows;
-  // A component's `layout_version` names its row format, so a cache payload
-  // written as f16 never pairs with a Q8_0 session (the row bytes differ too).
-  const std::size_t kv_row = KvRowBytes(kv_dtype);
-  const std::uint32_t kv_version = kv_dtype == KvDtype::kQ8_0 ? 2 : 1;
+  // A component's `layout_version` is a format marker per storage pair (only
+  // equality is ever tested), so a cache payload written under one pair never
+  // pairs with a session of another. `row_bytes` is per component, which is
+  // what lets a pair mix sizes: K 1,088 B and V 576 B in the q8_0/q4_0 case,
+  // both under one version.
+  const std::size_t k_row = KvRowBytes(storage.k);
+  const std::size_t v_row = KvRowBytes(storage.v);
+  const std::uint32_t kv_version = KvStorageVersion(storage);
   const auto add = [&](Part part, cache::ComponentKind kind, std::size_t row,
                        std::size_t state, std::uint32_t visit, bool global,
                        std::uint32_t version = 1) {
@@ -62,8 +66,8 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
     const bool global = c.global_layer[c.PhysOfVisit(v)];
     const auto kind = global ? cache::ComponentKind::kAppendRows
                              : cache::ComponentKind::kWindowRows;
-    add(Part::kKey, kind, kv_row, 0, v, global, kv_version);
-    add(Part::kValue, kind, kv_row, 0, v, global, kv_version);
+    add(Part::kKey, kind, k_row, 0, v, global, kv_version);
+    add(Part::kValue, kind, v_row, 0, v, global, kv_version);
   }
   if (drafter_) {
     add(Part::kDraftF, cache::ComponentKind::kPrivateState, 0, kDraftFBytes, 0,
@@ -184,7 +188,8 @@ SessionStateAccess::Stream SessionStateAccess::RowStream(const Session& s,
             !s.draft_.window[l], kDraftKvRowBytes};
   }
   const auto& sl = s.slots_.at(visit);
-  return {value ? sl.v : sl.k, sl.rows, sl.global, sl.row_bytes};
+  return {value ? sl.v : sl.k, sl.rows, sl.global,
+          value ? sl.v_row_bytes : sl.k_row_bytes};
 }
 
 std::size_t SessionStateAccess::Position(const Session& s) {

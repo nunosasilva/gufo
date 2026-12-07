@@ -119,7 +119,7 @@ Inkling2CacheAdapter::Inkling2CacheAdapter(std::shared_ptr<Engine> engine,
                                            bool durable, std::size_t plan_step)
     : engine_(std::move(engine)),
       layout_(engine_->config(), engine_->ring_rows(),
-              DraftShape::Of(engine_->drafter()), engine_->kv_dtype()),
+              DraftShape::Of(engine_->drafter()), engine_->kv_storage()),
       identity_(std::move(identity)),
       durable_(durable),
       plan_step_(plan_step) {

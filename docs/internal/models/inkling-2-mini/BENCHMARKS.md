@@ -401,3 +401,77 @@ within a couple of percent. The second machine's 13-prompt geometric mean was
 drafter was toggled. DFlash2 is slower than AR here because the acceptance is
 low on documentation prose; the previous DSpark rows were measured on chat
 prompts.
+
+## Q4_0 K/V cache (December 2026)
+
+`--kv-dtype q4_0` and `--kv-dtype q8_0/q4_0` are opt-in storages: both planes
+as 576 B rows, or 576 B values behind 1,088 B keys
+([quality](../inkling-2-mini/QUALITY.md#q4_0-kv-cache)). Measured December 2026
+on the machine the Q8_0 section above describes (`gfx1151`, 64 GB unified
+LPDDR5X-8533, 61 GiB visible / 56 GB GTT, platform profile `performance` before
+and after the sweep), `feat/inkling2-kv-q4` on `9594b1cc` plus the change,
+`gpu-test` preset, UD-Q4_K_XL, one process per run, greedy, 32 decode tokens:
+`inkling2_bench --model UD-Q4_K_XL.gguf --ids 210k.bin --ctx 200704 --ctxs
+2048,32768,131072,200000 --decode 32`.
+
+| Depth (tokens) | pp f16 | pp q8_0 | pp q8_0/q4_0 | pp q4_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 2,698 | 2,627 | 2,634 | 2,659 |
+| 32,768 | 2,507 | 2,417 | 2,376 | 2,374 |
+| 131,072 | 1,842 | 1,768 | 1,752 | 1,759 |
+| 200,000 | 1,551 | 1,479 | 1,470 | 1,477 |
+
+| Depth (tokens) | tg f16 | tg q8_0 | tg q8_0/q4_0 | tg q4_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 47.7 | 48.4 | 48.6 | 48.9 |
+| 32,768 | 37.7 | 40.0 | 41.2 | 42.0 |
+| 131,072 | 24.4 | 30.6 | 32.7 | 35.2 |
+| 200,000 | 19.6 | 26.1 | 28.6 | 32.0 |
+
+Medians of two runs per cell, alternating the storage order between passes; the
+logits hashes are identical between the two passes of each storage, so the
+stream is fixed. The passes spread up to 7% on prefill (the 32,768 f16 cell
+read 2,594 and 2,420), so read the prefill columns as parity across the four
+storages and the decode columns as the result. The f16 prefill column also runs
+2-5% above the Q8_0 section's on the same depths: different token stream, so
+compare columns within a table, not across one.
+
+Prefill does not gain from 4-bit rows. It is not the quantization: prefill never
+reaches the K/V bandwidth wall. The flash kernel dequantizes a tile into
+registers and shared memory one step ahead and hides the global loads under the
+previous tile's compute, so f16, with 3.5x the bytes of q4_0, is still the
+fastest prefill at every depth. The three quantized storages sit within 0.6% of
+each other (1,470 and 1,477 and 1,479 at 200,000 tokens) and 4-5% behind f16.
+Rewriting the Q4
+unpack to build both f16 patterns of a byte with one `__byte_perm` and one add
+— proven bit-identical, 24 instructions per 8 values against `q8_h8`'s 36 and
+the previous Q4 sequence's ~39 — moved no cell outside that spread, and left the
+prefill instantiations' scratch (12-40 B) unchanged: the spills come from the
+staging, not the unpack, and the tile loop's cost is not the unpack either. The
+rewrite is kept because it is fewer instructions for the same bytes, not for a
+measured gain.
+
+Decode is where the bytes show: there the dequantize is fully hidden under
+memory and the rates track the traffic — at 200,000 tokens, 32.0 against 26.1
+tok/s for Q8_0 (+23%) and 19.6 for f16 (+63%). Pinning the bandwidth at the
+machine's measured 240.55 GB/s read ceiling and fitting one `W` ≈ 5.6 GB/token
+of non-K/V traffic on the f16 cell predicts 26.4 / 29.0 / 32.3 tok/s for q8_0 /
+q8_0/q4_0 / q4_0 against the measured 26.1 / 28.6 / 32.0: a check on the
+arithmetic, not a model of the step. At 2,048 tokens the cache is small enough
+that ALU sets the pace and all four sit within 3%.
+
+Memory the engine claims per session, one session, `--bytes-only`. `capacity =
+--n + --decode + 64`, and the demand-mapped state is charged in whole 2 MiB
+pages, 16 K/V components per row group, so the figures step by 32 MiB and not
+by the row bytes:
+
+| Capacity | f16 | q8_0 | q8_0/q4_0 | q4_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 200,064 (`--n 200000 --decode 0`) | 7.223 GiB | 3.835 GiB | 2.933 GiB | 2.031 GiB |
+| 1,048,640 (native context) | 33.13 GiB | 17.62 GiB | 13.48 GiB | 9.34 GiB |
+
+The Q8_0 section above quotes 3.867 GiB for q8_0 at 200,704, the same 20 KiB
+of rows plus the one 32 MiB page group the extra 640 rows cross. At the native
+context `q4_0` fits sessions fp16's admission cannot: 16.4 GiB of weights plus
+9.34 GiB per session puts three sessions in a 56 GB GTT, where fp16's 33.1 GiB
+of rows times two does not fit at all.

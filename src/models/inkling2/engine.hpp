@@ -5,7 +5,8 @@
 // attention residuals, loop message controllers, short convolutions,
 // content-conditioned relative-bias attention with sinks, sigmoid-routed MoE
 // and the softcapped LM head. F32 activations; weights stay in their file
-// formats; the persistent K/V rows are f16 or Q8_0 (kv_layout.hpp).
+// formats; the persistent K/V rows are f16, Q8_0 or Q4_0, per plane
+// (kv_layout.hpp).
 #pragma once
 
 #include <array>
@@ -162,12 +163,13 @@ private:
   mutable bool logits_stale_ = false;
   std::size_t vocab_ = 0;
   struct Slot {
-    void* k = nullptr;      // one row per token: f16 2,048 B or Q8_0 1,088 B
-    void* v = nullptr;      // (kv_layout.hpp); v is the same shape
+    void* k = nullptr;      // one row per token (kv_layout.hpp)
+    void* v = nullptr;      // (kv_layout.hpp)
     float* conv = nullptr;  // [6656][3]
     bool global = false;
     std::size_t rows = 0;  // global: max_context; SWA: ring size
-    std::size_t row_bytes = kKvF16RowBytes;  // of one K or V row
+    std::size_t k_row_bytes = kKvF16RowBytes;  // of one K row
+    std::size_t v_row_bytes = kKvF16RowBytes;  // of one V row
   };
   std::array<Slot, 48> slots_{};
   void* tbl_ = nullptr;  // device table of the 48 slots (fast::SlotEntry[48])
@@ -180,11 +182,13 @@ private:
 class Engine {
 public:
   /// Binds and uploads the weights of `reader` (must stay alive as long as the
-  /// Engine). `kv_dtype` selects the persistent K/V rows; it defaults to the
-  /// model's shipping storage (Q8_0), which the runner also passes explicitly.
+  /// Engine). `storage` selects the storage of the target visits' persistent
+  /// K/V rows: the two planes may differ (`q8_0/q4_0`); the DFlash2 drafter's
+  /// own context rows stay f16. The storage defaults to the model's shipping
+  /// storage (Q8_0 for both planes), which the runner also passes explicitly.
   [[nodiscard]] static std::unique_ptr<Engine> Create(
       std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-      std::string* error, KvDtype kv_dtype = KvDtype::kQ8_0);
+      std::string* error, KvStorage storage = {KvDtype::kQ8_0, KvDtype::kQ8_0});
   ~Engine();
   ext::TextLoraRegistration RegisterLora(const std::string& path);
   [[nodiscard]] bool HasActiveLora() const {
@@ -197,9 +201,12 @@ public:
   [[nodiscard]] const ::gufo::hip::DeviceLoraModel& lora_model() const;
 
   /// Storage of the persistent K/V rows (Engine::Create).
-  [[nodiscard]] KvDtype kv_dtype() const { return kv_dtype_; }
-  [[nodiscard]] std::size_t kv_row_bytes() const {
-    return KvRowBytes(kv_dtype_);
+  [[nodiscard]] KvStorage kv_storage() const { return kv_storage_; }
+  [[nodiscard]] std::size_t kv_k_row_bytes() const {
+    return KvRowBytes(kv_storage_.k);
+  }
+  [[nodiscard]] std::size_t kv_v_row_bytes() const {
+    return KvRowBytes(kv_storage_.v);
   }
 
   [[nodiscard]] const Inkling2Config& config() const { return weights_.config; }
@@ -444,7 +451,10 @@ private:
   std::shared_ptr<const core::GgufReader> reader_;
   std::size_t weight_bytes_ = 0;
   std::uint32_t max_context_ = 0;
-  KvDtype kv_dtype_ = KvDtype::kF16;
+  // Create assigns it from its argument before anything reads it; the fp16
+  // value here is only the "no storage given" marker of the member, never a
+  // session's storage.
+  KvStorage kv_storage_ = {KvDtype::kF16, KvDtype::kF16};
   std::uint32_t ubatch_ = kUbatch;
   std::uint32_t ring_window_ = 1024;
   Tap tap_;

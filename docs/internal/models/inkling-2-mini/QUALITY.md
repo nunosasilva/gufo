@@ -256,6 +256,71 @@ greedy split around 2,000 tokens of history. That is the trade against 47%
 less state and 26-33% faster decode at depth, which is why `q8_0` is the
 default and `--kv-dtype f16` the opt-out.
 
+## Q4_0 K/V cache
+
+`--kv-dtype q4_0` stores both planes as Q4_0 rows (576 B, 32 values per fp16
+scale, 4-bit quants); `--kv-dtype q8_0/q4_0` keeps Q8_0 keys and takes the
+4-bit values. Both are opt-in. They hold 28% and 41% of the fp16 state against
+Q8_0's 53%, and they cost quality, so Q8_0 stays the default.
+
+Same build (`feat/inkling2-kv-q4` on `9594b1cc`), UD-Q4_K_XL, `ids.bin`, 2,048
+prompt positions then 64 greedy tokens, `inkling2_kv_dtype_test --kv-dtype
+<storage> --min-top1 93`; KL over the fp16 run's top 64 plus a tail bucket on
+the tool's 8 sampled positions. gfx1151, platform profile `performance`.
+
+| Storage | top-1 | mean KL | max KL | greedy equal |
+| --- | ---: | ---: | ---: | ---: |
+| f16 | reference | | | |
+| q8_0 | 1,991/2,048 (97.22%) | 6.060e-3 | 2.298e-2 | 64/64 |
+| q8_0/q4_0 | 1,947/2,048 (95.07%) | 3.102e-2 | 1.121e-1 | 64/64 |
+| q4_0 | 1,917/2,048 (93.60%) | 5.031e-2 | 1.802e-1 | 12/64 (splits at step 3) |
+
+The 512-position run of the same stream reads 96.68 / 93.95 / 92.77%; agreement
+rises with the sample, so quote the 2,048-position rows. The value plane carries
+most of the cost: 4-bit values behind 8-bit keys already lose 2.15 points of
+top-1 and take the KL from 6.1e-3 to 3.1e-2 (5.1x), and 4-bit keys add 1.47
+points and 1.6x more (8.3x against Q8_0). The Q8_0 row above and the Q8_0
+section's figures differ only by the token stream: this change leaves the f16
+and Q8_0 paths' logits byte-identical (below), so the base cannot be the cause.
+
+The format's step is `amax/7` per block, so a block's codes span 1..15 (the
+`-8` code is unreachable: no value exceeds `amax = 7 d`), i.e. 14% of the block
+maximum per step against 0.79% for Q8_0 (7% and 0.4% of the `+-amax` range,
+half a step of worst error). That is the format, not the kernels: the contract
+test holds both at their quantization bound. Pushing the step to ggml Q4_0's
+`amax/8` would need the 8/7 split of its signed scale and buys 7% of step:
+not worth a new layout version.
+
+### What stays exact
+
+Every guarantee the fp16 storage makes still holds bit for bit, and the f16 and
+Q8_0 paths are untouched:
+
+- `inkling2_bench --kv-dtype {f16,q8_0}` prints the logits hashes the branch
+  without this change prints, at 2,048 / 32,768 / 131,072 tokens
+  (`4e29085882de3f87`, `d378ea6f332a8f42`, `5daf7acdae4593ae`; q8_0
+  `d40565c5c7e53740`, `3f0136cb787c0805`, `cf8cc8e05f901cb9`), so the fp16
+  instruction stream is upstream's.
+- `inkling2_cache_test --kv-dtype {q4_0,q8_0/q4_0}` passes the 22 chunkings,
+  both restores, the layered prefills and the six in-pass checkpoints with
+  `max |dlogit| 0.000e+00`.
+- `inkling2_spec_test --kv-dtype q4_0`: 48 drafted tokens equal to plain
+  decoding, 38 of 63 proposals kept (60.3%); 43 of 63 (68.3%) as `q8_0/q4_0`.
+  The drafter's own context rows stay fp16, so acceptance tracks the target's
+  distribution.
+- `inkling2_kv_contract_test` compares both decode kernels bit for bit against
+  the fp16 kernel reading the rows' dequantization, and drives every writer
+  (`KvPrep`, and the prefill write with and without the short convolution) on
+  synthetic K/V: 46 rows and 47,104 values per storage, worst error 0.97 of its
+  quantization bound. Exchanging the two nibbles of a byte in either writer,
+  moving a quant stride or a scale index by one byte, or a Q8_0 quant by one
+  makes it fail, which is how its sensitivity was checked.
+
+`--kv-dtype q4_0/q8_0` (4-bit keys over 8-bit values) is rejected, and not as a
+quality trade: it occupies the same 1,664 B per row pair as `q8_0/q4_0` and
+measured 1.47 points of top-1 *lower*, so it is strictly dominated. The
+narrower plane may only be V.
+
 ## Functional suites
 
 `tests/functional/run.py --sampling-preset provider --thinking-off-reasons`,
