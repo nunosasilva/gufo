@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,8 +13,10 @@
 #include "gufo/ext/continuation.hpp"
 #include "gufo/ext/experimental/text_tp.hpp"
 #include "gufo/ext/gguf_reader.hpp"
+#include "gufo/ext/options.hpp"
 #include "gufo/ext/state.hpp"
 #include "gufo/ext/text.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 
 namespace gufo::ext::qwen::qwen4exp {
 class Stages;
@@ -118,6 +121,15 @@ template<typename FitFn>
   }
   return {copy, 0};
 }
+
+/// Reads the `--kv-dtype` the model extensions declare (extension.json) from
+/// a command's explicit options: absent keeps f16, the engine's original
+/// layout, and an unknown value is refused with `error` set. Defined in
+/// runner.cpp so every entry point (serve, chat, prompt, bench) resolves it
+/// the same way.
+bool ResolveKvDtypeOption(
+    const std::map<std::string, ext::OptionValue, std::less<>>& options,
+    KvDtype* out, std::string* error);
 
 #if defined(ENGINE_ENABLE_HIP)
 /// The serving runner of the model `traits` describes, launching through

@@ -75,7 +75,8 @@ the server with `--enable-yarn`; without it Gufo refuses, and at or below
 **YaRN** stretches the model's position encoding to cover more tokens. Requests that stay within 262,144 tokens run unchanged; longer ones use the smallest whole stretch factor that fits, up to context / 262,144 (1.5625 for `--context 409600`). Larger factors change the output more. As of October 2026, multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
 
 Gufo reserves memory for the configured context at startup: about 27.5 KiB per token
-with MTP. DFlash2 adds a fixed 62 MiB per session, whatever the context.
+with MTP, or 16.3 KiB with `--kv-dtype q8_0` (Q8_0 K/V rows with their own
+checkpoints). DFlash2 adds a fixed 62 MiB per session, whatever the context.
 
 ## Text adapters
 
@@ -100,7 +101,7 @@ As of October 18, 2026, on Strix Halo:
 As of December 1, 2026, on eight chat prompts with thinking on, DFlash2
 decodes 5% faster than MTP for one greedy user, 11% faster with default
 sampling and 10–22% faster for four or eight users; on a 30K shared context
-it matches MTP. MTP stays ahead on follow-up turns that rework earlier
+it matches MTP, and MTP stays ahead on follow-up turns that rework earlier
 answers (4% in a third "summarize" turn).
 
 The [benchmarks](https://gufo.blog/benchmarks/qwen3-8-flash-next) compare

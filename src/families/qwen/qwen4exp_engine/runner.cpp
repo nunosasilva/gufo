@@ -308,7 +308,8 @@ public:
           max_draft_tokens_, model_->DecodeConcurrency(),
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
           artifact_scheme, draft_scheme,
-          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
+          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme,
+          model_->KvStorage());
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
@@ -1150,6 +1151,9 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  KvDtype kv_dtype = KvDtype::kF16;
+  if (!ResolveKvDtypeOption(options.provider_options, &kv_dtype, error))
+    return nullptr;
   std::string load_error;
   auto model = Model::Load(
       options.model_path,
@@ -1165,6 +1169,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .traits = &traits,
           .ops = &ops,
           .tp_communicator = std::move(tp_communicator),
+          .kv_dtype = kv_dtype,
       },
       std::move(stages), std::move(weights), &load_error);
   if (!model) {
@@ -1172,6 +1177,13 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       *error = "Failed to load " + name + " model: " + load_error;
     return nullptr;
   }
+  // State geometry is otherwise only visible in the session accounting; say
+  // which rows this session stores, once, at load.
+  std::fprintf(
+      stderr, "%s: KV cache %s (%zu B per K/V row, %u of %u layers)\n",
+      name.c_str(), KvDtypeName(kv_dtype).data(), model->KvRowWidth(),
+      model->config().num_layers / model->config().full_attention_interval,
+      model->config().num_layers);
   // The context and YaRN above were sized from native_context.
   if (native_context != 0 && model->config().context_length != native_context) {
     if (error)

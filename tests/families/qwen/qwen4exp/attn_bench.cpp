@@ -166,7 +166,7 @@ int main(int argc, char** argv) try {
     const auto run = [&] {
       if (!q::WmmaCausalAttention(d_q, d_gate, d_k, d_v, d_mask, mask_words,
                                   d_out, tokens, start_pos, kHeads, kKvHeads,
-                                  kDim, kRatio, nullptr))
+                                  kDim, kRatio, nullptr, false, 0))
         throw std::runtime_error("attention rejected the geometry");
     };
     run();

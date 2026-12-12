@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -117,6 +118,7 @@ int main(int argc, char** argv) {
   enum class MtpAudit { kScalar, kCancellation };
   std::optional<MtpAudit> mtp_audit;
   bool reference = false;
+  q::KvDtype kv_dtype = q::KvDtype::kF16;
   bool cost_audit = false;
   bool sampled_head = false;
   std::vector<std::uint32_t> cost_concurrencies;
@@ -212,6 +214,14 @@ int main(int argc, char** argv) {
       if (ec != std::errc{} || end != value.data() + value.size() ||
           !(yarn_factor >= 1.0F)) {
         std::fprintf(stderr, "--yarn-factor requires a number >= 1\n");
+        return 2;
+      }
+    } else if (arg == "--kv-dtype") {
+      // Storage of the trunk's K/V rows (kv_layout.hpp): f16 or q8_0.
+      try {
+        kv_dtype = q::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
         return 2;
       }
     } else if (arg == "--dump") {
@@ -359,6 +369,7 @@ int main(int argc, char** argv) {
   q::rocm::Executor::Options options;
   options.max_batch = batch;
   options.max_context = context;
+  options.kv_dtype = kv_dtype;
   options.max_logit_rows =
       !nll_path.empty() || !kld_base.empty()
           ? batch

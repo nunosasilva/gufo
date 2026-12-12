@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/ops/token.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
@@ -138,6 +139,8 @@ public:
   Session& operator=(const Session&) = delete;
 
   [[nodiscard]] bool mtp_enabled() const noexcept { return mtp_enabled_; }
+  /// Storage of the trunk's K/V rows (Options::kv_dtype, kv_layout.hpp).
+  [[nodiscard]] int kv_dtype() const noexcept { return kv_dtype_; }
   [[nodiscard]] std::uint32_t position() const noexcept { return position_; }
   [[nodiscard]] std::uint32_t max_context() const noexcept {
     return max_context_;
@@ -195,8 +198,10 @@ private:
   };
   struct AttentionState {
     const qwen::vision::DeviceRope* rope{nullptr};
-    __half* k_cache{nullptr};  ///< [max_context][kv_heads*d]
-    __half* v_cache{nullptr};  ///< [max_context][kv_heads*d]
+    __half* k_cache{nullptr};  ///< [max_context] rows (kv_layout.hpp)
+    __half* v_cache{nullptr};  ///< [max_context] rows (kv_layout.hpp)
+    /// Storage of those rows: 0 f16, 1 Q8_0 (kv_layout.hpp).
+    int kv_dtype{0};
     float* index_k{nullptr};   ///< [index_capacity_][indexer_dim] raw ring
     __half* block_k{nullptr};  ///< [max_context/ratio][indexer_dim]
   };
@@ -216,6 +221,10 @@ private:
   struct MtpState {
     __half* k_cache{nullptr};
     __half* v_cache{nullptr};
+    /// Storage of those rows. Always 0 (f16): `DeclareSessionState` sizes the
+    /// predictor's rows as `draft_heads().AttentionKvDim() * sizeof(__half)`,
+    /// so quantizing them is a change to three places at once, not a flag.
+    int kv_dtype{0};
     float* index_k{nullptr};
     __half* block_k{nullptr};
     std::uint32_t blocks{0};
@@ -254,6 +263,8 @@ private:
   float* mapped_frontier_{nullptr};  ///< device address of the same rows
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
+  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0.
+  int kv_dtype_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
   /// and the rope constants its rope launches use for it.
   float yarn_factor_{1.0F};
@@ -366,11 +377,13 @@ public:
   void AdoptYarnFactor(Session& s, float factor);
   /// Writes `count` key rows from `first` as the native rotation would have
   /// written them, for a session whose factor is not 1. `pooled` selects the
-  /// indexer block layout; `destination` holds only the requested rows.
-  void CopyNativeKeys(const Session& s, const __half* rows, std::uint32_t first,
+  /// indexer block layout, `dtype` the rows' storage (kv_layout.hpp: only the
+  /// trunk's K rows can be quantized); `destination` holds only the
+  /// requested rows, at the same row width as the source.
+  void CopyNativeKeys(const Session& s, const void* rows, std::uint32_t first,
                       std::uint32_t count, bool pooled,
-                      const qwen::vision::DeviceRope* rope, __half* destination,
-                      hipStream_t stream, bool draft = false) const;
+                      const qwen::vision::DeviceRope* rope, void* destination,
+                      hipStream_t stream, KvDtype dtype, bool draft) const;
 
   struct Options {
     /// The model's per-launch operator table (required).
@@ -429,6 +442,11 @@ public:
     /// After the stream has drained: false with the first failure of a
     /// queued exchange.
     std::function<bool(std::string*)> reduce_status;
+    /// Storage of the trunk's persistent K/V rows (kv_layout.hpp). f16, the
+    /// default, is the engine's original layout; q8_0 stores each row as
+    /// [16 fp16 scales][512 int8], halving the state. The MTP block's own
+    /// rows and the indexer's pooled keys stay f16 either way.
+    KvDtype kv_dtype{KvDtype::kF16};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -923,6 +941,8 @@ public:
   [[nodiscard]] std::uint32_t max_logit_rows() const noexcept {
     return options_.max_logit_rows;
   }
+  /// Storage of the trunk's persistent K/V rows (Options::kv_dtype).
+  [[nodiscard]] KvDtype kv_dtype() const noexcept { return options_.kv_dtype; }
   [[nodiscard]] std::uint32_t max_verify() const noexcept {
     return options_.max_verify;
   }

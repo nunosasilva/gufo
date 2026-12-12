@@ -39,6 +39,30 @@ void FlashCases() {
                          artifact, true, 4096, 4, 1, "absolute-v1"));
 }
 
+/// A Q8_0 session stores its rows differently, so it must never share a disk
+/// entry with an f16 one: the identity gains a `kv_dtype` line for every
+/// quantized storage and keeps the pre-existing bytes for f16.
+void KvStorageCases() {
+  const auto id = [](KvDtype dtype) {
+    return Qwen4expCompatibilityIdentity(
+        gufo::models::qwen38_flash_next::Traits(), artifact, draft, true, 4096,
+        4, 1, "absolute-v1", ext::kGgufIdentityScheme, ext::kGgufIdentityScheme,
+        {}, ext::kGgufIdentityScheme, dtype);
+  };
+  const auto f16 = id(KvDtype::kF16);
+  // `kv-dtype-f16` is byte-identical to `draft-1`, which is the point: an f16
+  // session keeps the identity it carried before quantized rows existed.
+  Golden("kv-dtype-f16", f16);
+  Golden("kv-dtype-q8_0", id(KvDtype::kQ8_0));
+  Require(Text(id(KvDtype::kQ8_0)).find("adapters=none\nkv_dtype=q8_0\n") !=
+              std::string::npos,
+          "a Q8_0 identity does not name its storage");
+  Require(Text(f16).find("kv_dtype=") == std::string::npos,
+          "an f16 identity gained a storage line");
+  Require(f16 != id(KvDtype::kQ8_0),
+          "the two K/V storages share a disk-cache identity");
+}
+
 void Validation() {
   for (const std::string& bad :
        {std::string{}, std::string(63, 'a'), std::string(64, 'A'),
@@ -122,6 +146,7 @@ void Validation() {
 int main() {
   return identity_test::Run([] {
     identity_test::FlashCases();
+    identity_test::KvStorageCases();
     identity_test::Validation();
   });
 }

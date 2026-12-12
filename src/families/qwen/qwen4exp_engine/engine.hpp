@@ -21,6 +21,7 @@
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/mask_builder.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
@@ -98,6 +99,11 @@ struct ModelOptions {
   /// of the split weights and every forward sums the split blocks with the
   /// peer. Null runs the whole model on one host.
   std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator;
+  /// Storage of the trunk's persistent K/V rows (kv_layout.hpp). f16, the
+  /// default, is the engine's original layout; q8_0 halves the session state
+  /// and the checkpoints' K/V payloads. The MTP block's own rows, the
+  /// indexer's pooled keys and every recurrent state stay as they are.
+  KvDtype kv_dtype = KvDtype::kF16;
 };
 
 class Session;
@@ -193,6 +199,12 @@ public:
   /// holds it with `host_needed` bytes to spare (ChooseNgramPlacement), and
   /// logs the choice. Call once after load, before any session exists.
   void PlaceNgramTable(std::uint64_t host_needed);
+  /// Storage of the trunk's persistent K/V rows (ModelOptions::kv_dtype).
+  [[nodiscard]] KvDtype KvStorage() const noexcept { return options_.kv_dtype; }
+  /// Bytes of one K or V row of one full-attention layer (kv_layout.hpp).
+  [[nodiscard]] std::size_t KvRowWidth() const noexcept {
+    return KvRowBytes(config().AttentionKvDim(), options_.kv_dtype);
+  }
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.
