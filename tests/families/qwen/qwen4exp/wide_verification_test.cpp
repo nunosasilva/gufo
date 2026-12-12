@@ -594,6 +594,134 @@ void DecodeGraphChecks(const Executor& exec) {
   std::cout << "capture exception/cancellation recovery exact\n";
 }
 
+/// The Q8_0 checkpoint path. `WalkSnapshot` sizes each plane from the
+/// payload's own storage, `CopyNativeKeys` derives its row width from the same
+/// enum, and the header's `kv_dtype` plus the layout version keep the two
+/// storages apart -- none of which any CPU test can reach, and a wrong row
+/// width mis-sizes every checkpoint silently. The subject is a real q8_0
+/// executor: its payload must be exactly `2 * attention layers * position *
+/// (1024 - 544)` bytes smaller than the f16 one, must carry the storage tag,
+/// must restore byte for byte, and must never load across storages.
+void KvSnapshotChecks(const Executor& f16_source,
+                      const rocm::DeviceModel& model, qfn::NgramTable* ngram) {
+  const auto& c = f16_source.config();
+  std::string error;
+  constexpr std::uint32_t kContext = 32;
+  constexpr std::uint32_t kTokens = 5;
+  const auto make = [&](qfn::KvDtype dtype) {
+    auto exec = Executor::Create(
+        model, ngram,
+        {.ops = &qfn::rocm::testing::OpsForHidden(c.hidden_size),
+         .max_batch = 128U,
+         .max_logit_rows = 8,
+         .max_speculative = 8,
+         .kv_dtype = dtype},
+        &error);
+    if (!exec)
+      Throw("kv snapshot executor", error);
+    return exec;
+  };
+  const auto prefilled = [&](Executor& exec) {
+    auto session = exec.CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                      kContext, &error);
+    if (!session)
+      Throw("kv snapshot session", error);
+    std::vector<std::int32_t> prompt(kTokens);
+    for (std::uint32_t t = 0; t < kTokens; ++t)
+      prompt[t] =
+          static_cast<std::int32_t>((t * 7919U + 11U) % (c.vocab_size - 2));
+    std::vector<float> logits(c.vocab_size);
+    if (!exec.Forward(*session, prompt, 1, logits.data(),
+                      Executor::ForwardMode::kPrefill, &error))
+      Throw("kv snapshot prefill", error);
+    return session;
+  };
+  const auto payload_of = [&](Executor& exec, Session& session) {
+    std::vector<std::uint8_t> payload(exec.SnapshotBytes(session, 0));
+    if (!exec.SaveSnapshot(session, 0, payload, &error))
+      Throw("kv snapshot save", error);
+    return payload;
+  };
+
+  auto q8 = make(qfn::KvDtype::kQ8_0);
+  auto f16 = make(qfn::KvDtype::kF16);
+  auto q8_session = prefilled(*q8);
+  auto f16_session = prefilled(*f16);
+  const std::uint32_t attention_layers =
+      c.num_layers / c.full_attention_interval;
+  const std::uint64_t kv_delta =
+      std::uint64_t{2} * attention_layers * kTokens *
+      (qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kF16) -
+       qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kQ8_0));
+  const std::uint64_t f16_bytes = f16->SnapshotBytes(*f16_session, 0);
+  const std::uint64_t q8_bytes = q8->SnapshotBytes(*q8_session, 0);
+  if (f16_bytes != q8_bytes + kv_delta) {
+    Throw("kv snapshot size",
+          std::to_string(f16_bytes) + " f16 vs " + std::to_string(q8_bytes) +
+              " q8_0: a delta of " + std::to_string(kv_delta) + " expected");
+  }
+  auto q8_payload = payload_of(*q8, *q8_session);
+  auto f16_payload = payload_of(*f16, *f16_session);
+
+  // SnapshotHeader: `kv_dtype` then `payload_bytes` (offsetof == 104), so the
+  // storage tag sits at byte 100 and the size field must agree with the call.
+  std::uint32_t tag = 0;
+  std::uint64_t declared = 0;
+  std::memcpy(&tag, q8_payload.data() + 100, sizeof(tag));
+  std::memcpy(&declared, q8_payload.data() + 104, sizeof(declared));
+  if (tag != 1)
+    Throw("kv snapshot tag",
+          "a q8_0 payload must name Q8_0, got " + std::to_string(tag));
+  if (declared != q8_bytes)
+    Throw("kv snapshot size field", std::to_string(declared) + " declared vs " +
+                                        std::to_string(q8_bytes));
+  std::memcpy(&tag, f16_payload.data() + 100, sizeof(tag));
+  if (tag != 0)
+    Throw("kv snapshot tag", "an f16 payload must name f16");
+
+  // A q8_0 capture restores byte for byte: re-save the restored session in a
+  // second q8_0 executor and compare the payloads.
+  {
+    auto target = make(qfn::KvDtype::kQ8_0);
+    auto restored = target->CreateSession(
+        gufo::core::SessionMode::kAutoregressive, kContext, &error);
+    if (!restored)
+      Throw("kv snapshot target session", error);
+    Executor::SnapshotInfo info;
+    if (!target->RestoreSnapshot(*restored, q8_payload, &info, &error))
+      Throw("kv snapshot restore", error);
+    if (info.position != kTokens)
+      Throw("kv snapshot position", std::to_string(info.position));
+    const auto again = payload_of(*target, *restored);
+    if (again.size() != q8_payload.size() ||
+        std::memcmp(again.data(), q8_payload.data(), again.size()) != 0)
+      Throw("kv snapshot round trip", "the restored payload differs");
+  }
+
+  // Neither storage may load the other's payload into its arena.
+  const auto refuses = [&](Executor& exec, std::uint32_t context,
+                           const std::vector<std::uint8_t>& payload,
+                           const char* what) {
+    auto session = exec.CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                      context, &error);
+    if (!session)
+      Throw("kv snapshot refusal session", error);
+    Executor::SnapshotInfo info;
+    std::string refusal;
+    if (exec.RestoreSnapshot(*session, payload, &info, &refusal))
+      Throw("kv snapshot cross-storage", std::string{what} + " was accepted");
+    if (refusal.empty())
+      Throw("kv snapshot cross-storage",
+            std::string{what} + " failed silently");
+  };
+  refuses(*q8, kContext, f16_payload, "an f16 payload into a q8_0 executor");
+  refuses(*f16, kContext, q8_payload, "a q8_0 payload into an f16 executor");
+  std::cout << "Q8_0 checkpoint: " << q8_bytes << " B vs f16 " << f16_bytes
+            << " B (" << kv_delta
+            << " B of K/V rows), tag 1, round trip "
+               "byte-identical, cross-storage refused\n";
+}
+
 /// A wide copy verification (ForwardWide) must give every row the logits of
 /// consecutive verification passes of at most eight rows, and a rollback to
 /// any kept prefix must continue exactly as those passes cut back at the
@@ -1188,6 +1316,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     CheckQ6KUploadAndExecution();
+    KvSnapshotChecks(*exec, *model, ngram.get());
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";

@@ -23,7 +23,8 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                                        std::uint32_t context,
                                        std::uint32_t kept_rows,
                                        std::size_t draft_window_bytes,
-                                       std::uint32_t trunk_shards)
+                                       std::uint32_t trunk_shards,
+                                       KvDtype kv_dtype)
     : context_(context), ratio_(c.compress_ratio), mtp_(mtp) {
   if (!context || context > c.MaxContextLength() || !ratio_ ||
       !c.full_attention_interval || !c.num_layers || !c.AttentionKvDim() ||
@@ -41,11 +42,14 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
   const std::size_t kv_dim =
       std::size_t{c.num_kv_heads / trunk_shards} * c.head_dim;
   raw_capacity_ = std::min(context, std::max(c.indexer_top_k, ratio_ - 1));
+  // A component's `layout_version` names its row format, so a payload written
+  // as f16 never pairs with a Q8_0 session (its row_bytes differ too).
   const auto add = [&](ContinuationPart part, std::size_t row,
-                       std::size_t state, std::uint32_t layer = 0) {
+                       std::size_t state, std::uint32_t layer = 0,
+                       std::uint32_t version = 1) {
     const auto id = static_cast<std::uint32_t>(components_.size() + 1);
     components_.push_back({{{id},
-                            1,
+                            version,
                             row ? cache::ComponentKind::kAppendRows
                                 : cache::ComponentKind::kPrivateState,
                             row,
@@ -54,6 +58,12 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                            part,
                            layer});
   };
+  // The trunk's K/V rows take the session's storage; the predictor's own
+  // rows, the indexer's pools and every private buffer keep theirs. A TP rank
+  // stores only its share of the kv heads.
+  const std::size_t kv_row =
+      KvRowBytes(static_cast<std::uint32_t>(kv_dim), kv_dtype);
+  const std::uint32_t kv_version = KvLayoutVersion(kv_dtype);
   add(ContinuationPart::kTokens, sizeof(std::int32_t), 0);
   add(ContinuationPart::kLogits, 0, std::size_t{c.vocab_size} * sizeof(float));
   add(ContinuationPart::kMetadata, 0, kContinuationMetadataBytes);
@@ -65,8 +75,8 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       add(ContinuationPart::kRecurrent, 0,
           value_heads * c.ssm_head_dim * c.ssm_head_dim * sizeof(float), layer);
     } else {
-      add(ContinuationPart::kKey, kv_dim * 2, 0, layer);
-      add(ContinuationPart::kValue, kv_dim * 2, 0, layer);
+      add(ContinuationPart::kKey, kv_row, 0, layer, kv_version);
+      add(ContinuationPart::kValue, kv_row, 0, layer, kv_version);
       add(ContinuationPart::kPooledKeys, std::size_t{c.indexer_head_dim} * 2, 0,
           layer);
       add(ContinuationPart::kRawKeys, 0,

@@ -11,6 +11,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   distributed/tp_exchange_protocol.cpp
   distributed/tp_partition.cpp
   image_context.cpp
+  kv_dtype_option.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)

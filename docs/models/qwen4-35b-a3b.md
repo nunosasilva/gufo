@@ -42,6 +42,14 @@ predictor. It needs no extra file and is still faster than plain generation.
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
 
+Memory grows with the context in use: about 22.5 KiB per token, K/V rows and
+indexer pools, with the default f16 storage and the built-in predictor. Gufo
+reserves the configured capacity when it starts. `--kv-dtype q8_0` stores the
+ten full-attention layers' K/V rows as Q8_0 instead, taking 13.1 KiB per token;
+the predictor's own rows and the indexer's pools stay f16. The two storages
+cannot share checkpoints. As of December 2026, on an 892-token prompt Q8_0
+chooses the default storage's next token 95.2% of the time.
+
 ## Thinking
 
 Thinking is on by default. Requests choose how much the model thinks with
