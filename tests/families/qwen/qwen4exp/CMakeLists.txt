@@ -183,6 +183,14 @@ set_tests_properties(qwen4exp.attention_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_attention_ops_test)
 
+add_executable(qwen4exp_kv_storage_test kv_storage_test.cpp)
+target_include_directories(qwen4exp_kv_storage_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_storage_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.kv_storage COMMAND qwen4exp_kv_storage_test)
+set_tests_properties(qwen4exp.kv_storage PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+add_dependencies(qwen4exp_tests qwen4exp_kv_storage_test)
+
 add_executable(qwen4exp_moe_epilogue_ops_test moe_epilogue_ops_test.cpp)
 target_include_directories(qwen4exp_moe_epilogue_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_moe_epilogue_ops_test PRIVATE qwen4exp_test_hip)

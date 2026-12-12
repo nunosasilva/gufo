@@ -171,3 +171,85 @@ token. At scale 1, measured for SC117 and trial-217 only, prefill and AR
 decode stayed within 0.2 points. MTP decode rose to +1.8% for SC117 (25/25
 drafts accepted) and +14.9% for trial-217, whose 24/24 against stock's 25/25
 costs one more verification cycle.
+
+## Q8_0 K/V cache
+
+As of December 12, 2026, `feat/qwen4exp-q8-kv` measured on the tree whose parent
+is `f8c18ac5` (the branch has since been rebased onto `720002c8`, which changes
+an NPU encoder pool and a CI test script, no path a cell below exercises), this
+host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
+UD-Q4_K_XL, `gufo bench -p 2048 -n 64 -d 0,200000 -r 2`, medians of two runs
+with the spread the tool reports.
+
+| Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 3,596 ± 6 | 3,509 ± 4 (−2.4%) | 61.1 ± 0.8 | 60.0 ± 1.2 (−1.8%) |
+| 200,000 | 2,884 ± 3 | 2,672 ± 11 (−7.4%) | 56.6 ± 0.0 | 54.9 ± 0.0 (−3.0%) |
+
+Decode costs a little too, and the sign is reproducible rather than noise: in
+the four sessions this branch was measured in, the 200,000-token cell read
+−2.1%, −1.4%, −2.2% and −3.0%, and the shallow one −1.7%, −0.3%, −1.6% and
+−1.8% — q8_0 slower every time, by less than the prefill cost. That is the
+same per-key-tile staging described below, kept small because the indexer's
+extent bounds how many tiles a decode step reads; a deeper context reads more
+of them, which is why the loss grows from 1–2% to 2–3%. `-r 2` gives only the
+range of two samples, so the four-session figures are the ones to quote. In
+the prefill column the sign reproduces too, but across sessions the
+200,000-token q8_0 cell read 2,663 to 2,733, so quote its magnitude as −5 to
+−8% rather than exactly −7.4%. Two things cost this, and their sizes differ
+with depth. At a wide batch the f16 run keeps the fused `AttentionF16Gemm`
+(projection, norm and RoPE in one WMMA launch) and q8_0 takes `Dense +
+PrepareAttention`, because that epilogue cannot quantize in place: a roughly
+constant per-token cost, which is what the shallow cell shows. At depth a
+second, per-key-tile cost adds to it: staging a quantized tile is an 8-byte
+load plus its scale, one conversion to half per value and one packed half2
+multiply per pair, where f16 copies one 16-byte `uint4`; a deep prefill walks
+every key of the context for every query tile. That is why the penalty grows
+with context, and why decode's loss stays small until the context is deep: the
+indexer caps how many tiles a decode step reads, and a deeper context reads
+more of them (the f16 column barely moves from 61.1 to 56.6 over 200,000
+tokens). **The storage is a memory trade that costs prefill and a little
+decode, not a speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
+--report` gives 0 B of scratch for all five families, the same as their f16
+twins; `AttentionKernel<4>`'s quantized twin needed `kBatch` 8 -> 4 to stay
+clean, which the concurrency table below (the only one that reaches that
+instantiation) was measured on.
+
+Concurrent serving, `gufo serve --sessions 8 --context 200704`, greedy, 64
+tokens per request, 2,010-token prompts so each request runs a fresh prefill,
+all sessions warmed first:
+
+| Users | f16 per user | f16 aggregate | q8_0 per user | q8_0 aggregate |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 59.5 | 59.5 | 59.0 | 59.0 |
+| 2 | 45.3 | 90.7 | 44.3 | 88.7 |
+| 4 | 34.4 | 137.5 | 34.2 | 136.7 |
+| 8 | 24.3 | 194.1 | 23.9 | 191.4 |
+
+Measured on the same head (parent `f8c18ac5`), so the eight-user row is the cell
+that exercises `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
+throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
+the single-session result above. The spread is
+larger than the differences: the same f16 two-user cell read 86.4 in the previous
+run of this script and 90.7 here, a 5% swing with no code change on that path, so
+no cell here separates the two storages and the 200,000-token single-session
+column above is the one to read.
+
+**One sharing loss to know about**: the shared cache only lends a peer's mapped
+pages to a component whose row divides a 2 MiB page (`kPageBytes % row_bytes ==
+0`), which 1,024 does and 544 does not, so a q8_0 K/V component never adopts
+another session's pages and its captures copy instead of sharing. The
+alternative is byte-granular adoption inside the shared runtime; padding the
+row cannot fix it, because a power-of-two page has only power-of-two divisors.
+
+State, from the same row widths the engine allocates: a full 200,704-token
+session's K/V is **3.828 GiB** as f16 and **2.034 GiB** as q8_0 (10 layers ×
+2 planes × 480 B saved per token). The basis for the session count is those
+rows alone: 22.25 GiB are left beside the 33.75 GiB of resident weights (the
+`size` column of `gufo bench`) on a 56 GiB device, which is 5.8 rows-only
+sessions as f16 and 10.9 as q8_0 — so the engine's eight-session concurrency cap
+binds for q8_0, while five fit as f16 once each session's pools, convolutional
+state and private buffers are counted. Eight against five is the honest pair for
+`--sessions`. The checkpoints follow: a captured
+516-token prefix is 88,207,536 B as f16 and 83,253,936 B as q8_0, the
+difference being exactly `516 × 10 × 2 × 480`.

@@ -335,6 +335,16 @@ std::shared_ptr<Model> Model::Load(
     if (!m->dflash_)
       return nullptr;
   }
+  if (options.kv_dtype == KvDtype::kQ8_0 &&
+      (!models::qwen4exp::KvQ8able(c.AttentionKvDim()) ||
+       !models::qwen4exp::KvQ8Geometry(c.head_dim, c.rotary_dim))) {
+    if (error_msg != nullptr)
+      *error_msg =
+          "Q8_0 K/V storage needs whole 32-value blocks per KV head "
+          "(head_dim a multiple of 32 and at most 256) and a rotary width of "
+          "at least 64";
+    return nullptr;
+  }
   rocm::Executor::Options exec;
   exec.max_batch = std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
                             options.max_context);
@@ -358,6 +368,7 @@ std::shared_ptr<Model> Model::Load(
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
+  exec.kv_dtype = options.kv_dtype;
   exec.ops = options.ops;
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);

@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -57,10 +58,13 @@ using ContinuationBackingClass = cache::BackingClass;
 class ContinuationLayout {
 public:
   /// `draft_window_bytes`: a DFlash2 session's cached drafter window
-  /// (Dflash2::WindowBytes()), zero for none.
+  /// (Dflash2::WindowBytes()), zero for none. `kv_dtype`: storage of the
+  /// trunk's K/V rows (kv_layout.hpp); it selects their `row_bytes` and
+  /// `layout_version`. The MTP block's rows stay f16.
   ContinuationLayout(const Config&, bool mtp, std::uint32_t context,
                      std::uint32_t kept_rows,
-                     std::size_t draft_window_bytes = 0);
+                     std::size_t draft_window_bytes = 0,
+                     KvDtype kv_dtype = KvDtype::kF16);
   [[nodiscard]] std::span<const ContinuationComponent> Components() const {
     return components_;
   }

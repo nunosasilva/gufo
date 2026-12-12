@@ -4,12 +4,13 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 namespace qfn = gufo::models::qwen4exp;
 namespace cache = gufo::cache;
 
 namespace {
-void Require(bool condition, const char* message) {
+void Require(bool condition, const std::string& message) {
   if (!condition)
     throw std::runtime_error(message);
 }
@@ -103,6 +104,60 @@ void Check(bool mtp) {
   Require(layout.PrivateBytes() - no_ple_layout.PrivateBytes() == 368640,
           "PLE history inventory is incorrect");
 }
+/// A Q8_0 session stores each of its 512-value K/V rows in 544 B instead of
+/// 1,024, tags those components `layout_version` 2, and leaves everything else
+/// -- the predictor's rows, the indexer's pools, every private buffer --
+/// exactly as the f16 layout had it.
+void CheckKvStorage() {
+  const auto c = ProductionGeometry();
+  constexpr std::uint32_t kAttention = 48 / 4;  // full_attention_interval
+  for (const auto mtp : {false, true}) {
+    const qfn::ContinuationLayout f16(c, mtp, 100000, 8);
+    const qfn::ContinuationLayout q8(c, mtp, 100000, 8, 0, qfn::KvDtype::kQ8_0);
+    Require(f16.Components().size() == q8.Components().size(),
+            "the storage changed the component inventory");
+    Require(f16.PrivateBytes() == q8.PrivateBytes(),
+            "the storage changed the private byte claim");
+    const auto f16_rows =
+        f16.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
+    const auto q8_rows =
+        q8.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
+    Require(f16_rows - q8_rows == std::size_t{32768} * kAttention * 2 * 480,
+            "a Q8_0 token did not save 480 B per K/V row: f16=" +
+                std::to_string(f16_rows) + " q8=" + std::to_string(q8_rows) +
+                " diff=" + std::to_string(f16_rows - q8_rows) + " expected=" +
+                std::to_string(std::size_t{32768} * kAttention * 2 * 480));
+    for (std::size_t i = 0; i < f16.Components().size(); ++i) {
+      const auto& a = f16.Components()[i];
+      const auto& b = q8.Components()[i];
+      const bool trunk = a.part == qfn::ContinuationPart::kKey ||
+                         a.part == qfn::ContinuationPart::kValue;
+      const bool draft = a.part == qfn::ContinuationPart::kDraftKey ||
+                         a.part == qfn::ContinuationPart::kDraftValue;
+      Require(a.descriptor.kind == b.descriptor.kind,
+              "the storage changed a component's kind");
+      if (draft) {
+        Require(a.descriptor.row_bytes == b.descriptor.row_bytes &&
+                    a.descriptor.layout_version == b.descriptor.layout_version,
+                "the predictor's rows changed with the trunk's storage");
+      } else if (trunk) {
+        Require(a.descriptor.row_bytes == 1024 && b.descriptor.row_bytes == 544,
+                "a K/V component kept the wrong row width");
+        Require(a.descriptor.layout_version == 1 &&
+                    b.descriptor.layout_version == 2,
+                "K/V layout versions do not separate the two storages");
+      } else {
+        Require(a.descriptor.row_bytes == b.descriptor.row_bytes &&
+                    a.descriptor.layout_version == b.descriptor.layout_version,
+                "the storage changed a component that stores no K/V row");
+      }
+    }
+    Require(qfn::KvRowBytes(512, qfn::KvDtype::kQ8_0) == 544 &&
+                qfn::KvRowBytes(512, qfn::KvDtype::kF16) == 1024,
+            "the row width of a 512-value plane is wrong");
+  }
+}
+
 void CheckExtendedContext(bool mtp) {
   const auto native = ProductionGeometry();
   Reject([&] {
@@ -189,6 +244,7 @@ int main() {
   try {
     Check(false);
     Check(true);
+    CheckKvStorage();
     for (const auto mtp : {false, true}) {
       CheckExtendedContext(mtp);
       CheckBacking(mtp, 32768, 2, 8ULL << 30, 32, 2 * 32768);
