@@ -256,7 +256,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
           mode == core::SessionMode::kSpeculative && model_ &&
                   model_->HasDflash2()
               ? model_->dflash_->WindowBytes()
-              : 0),
+              : 0,
+          model_ ? model_->executor_->kv_dtype() : KvDtype::kF16),
       identity_(std::move(identity)) {
   if ((mode != core::SessionMode::kAutoregressive &&
        mode != core::SessionMode::kSpeculative) ||
@@ -926,25 +927,31 @@ void ContinuationAdapter::CopyNativeKeys(
     gufo::hip::TransferStream& transfer) const {
   const auto stream = transfer.Native();
   const bool draft = Draft(component.part);
-  const auto* rows = reinterpret_cast<const __half*>(
+  const auto* rows =
       component.part == ContinuationPart::kKey
-          ? native.attention_[component.layer].k_cache
+          ? static_cast<const void*>(native.attention_[component.layer].k_cache)
       : component.part == ContinuationPart::kPooledKeys
-          ? native.attention_[component.layer].block_k
-      : component.part == ContinuationPart::kDraftKey ? native.mtp_.k_cache
-                                                      : native.mtp_.block_k);
+          ? static_cast<const void*>(native.attention_[component.layer].block_k)
+      : component.part == ContinuationPart::kDraftKey
+          ? static_cast<const void*>(native.mtp_.k_cache)
+          : static_cast<const void*>(native.mtp_.block_k);
+  // Only the trunk's K rows follow the session's storage; the indexer's pools
+  // and the predictor's rows are f16.
+  const auto dtype = component.part == ContinuationPart::kKey
+                         ? static_cast<KvDtype>(native.kv_dtype())
+                         : KvDtype::kF16;
   const auto* rope = draft ? native.vision_input_.rope()
                            : native.attention_[component.layer].rope;
-  const auto copy = [&](__half* destination) {
+  const auto copy = [&](void* destination) {
     model_->executor_->CopyNativeKeys(
         native, rows, static_cast<std::uint32_t>(first),
         static_cast<std::uint32_t>(end - first), Pool(component.part), rope,
-        destination, stream, draft);
+        destination, stream, dtype, draft);
   };
   void* mapped{};
   if (hipHostGetDevicePointer(&mapped, bytes.data(), 0) == hipSuccess &&
       mapped) {
-    copy(static_cast<__half*>(mapped));
+    copy(mapped);
     Check(hipGetLastError());
     return;
   }
@@ -952,7 +959,7 @@ void ContinuationAdapter::CopyNativeKeys(
   (void)hipGetLastError();
   void* staging{};
   Check(hipMalloc(&staging, bytes.size()));
-  copy(static_cast<__half*>(staging));
+  copy(staging);
   const auto copied = hipMemcpyAsync(bytes.data(), staging, bytes.size(),
                                      hipMemcpyDeviceToHost, stream);
   // Only this transfer must settle before its staging allocation is freed.

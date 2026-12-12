@@ -170,3 +170,67 @@ but matched-token decode differs from prefill by mean KL 0.10 on Q8 and
 0.12 on Q4, so a history whose replies were decoded drifts from its cold
 replay on every qwen4exp quant. With `No explanation.` added, the case keeps
 `RED` by 3.2 nats warm and cold.
+
+## Q8_0 K/V cache
+
+`--kv-dtype q8_0` stores the ten full-attention layers' persistent K/V rows as
+Q8_0 (`[16 fp16 scales][512 int8]` per 512-value row, 544 B instead of 1,024 B;
+`src/families/qwen/qwen4exp_engine/kv_layout.hpp`). The default stays f16: the
+storage is a memory trade with a small prefill cost, not a speedup, because the
+block-selection indexer caps what decode reads (see BENCHMARKS).
+
+Divergence against the same build storing f16 rows, `qwen4_35b_a3b_gpu_probe
+--dump` over an 892-token prompt of this repository's own documentation, batch
+1 so both storage runs take the same projection route (that is what isolates
+the K/V storage: at a wide batch the fused `AttentionF16Gemm` writes the rows
+for f16 and Q8_0 takes `Dense + PrepareAttention` instead, which is a second
+change):
+
+| Measure | Value |
+| --- | --- |
+| Next-token agreement, 892 positions | **849 (95.18%)** |
+| KL(f16 ‖ q8_0), full 248,320-token vocabulary | mean **1.777e-2**, median 6.66e-3, p95 5.02e-2, max 1.07 |
+| KL by third of the prompt | 5.42e-3 / 1.18e-2 / 3.62e-2 |
+| max \|Δlogit\| | mean 1.36, max 5.85 |
+
+A second run crosses the model's native window: a 379,947-token prompt with
+`--context 409600 --yarn-factor 1.5625`, so dynamic YaRN steps the factor up
+during the prefill and every stored K row is re-encoded in place. Both
+storages complete with finite logits and no device error, and per pass the
+Q8_0 run agrees on 176 of 186 next tokens (94.62%) at mean KL 1.24e-2, median
+5.19e-3. Those 186 samples are spread over 380,000 tokens and read no worse
+than the 892-position figure in the table above, which is what a re-encode that
+does not compound with depth looks like.
+
+The growth with depth is the accumulation of quantized K/V in the residual,
+not a fixed per-token cost. For scale: Inkling 2 Mini's Q8_0 K/V measures
+97.22% and KL 6.06e-3 over 2,048 positions, and the 27B Qwen's 1.8e-3 (prose)
+to 5.1e-3 (code); this model's rows are wider (2 KV heads of 256 with GQA 8,
+64 of the 256 dimensions rotated) and it stores V unnormalized, both of which
+make a 32-value block's scale outlier-driven. A per-plane split (K f16 with V
+q8_0) would show whether the value plane carries the cost; it is not part of
+this change.
+
+**Unmeasured**: whether ggml's own Q8_0 K/V costs the same on this model.
+llama.cpp supports `qwen4exp` (the comparisons in BENCHMARKS.md were measured
+with it on the 128 GB machine), but it is not installed on this host, so the
+check is written down rather than run. On a host that has it -- against the
+same llama.cpp revision, and with `--kl-divergence` on the first command if
+that revision does not write the base file on its own:
+
+```sh
+llama-perplexity -m MODEL.gguf -f CORPUS -ctk f16  -ctv f16  --kl-divergence-base f16.logits
+llama-perplexity -m MODEL.gguf -f CORPUS -ctk q8_0 -ctv q8_0 --kl-divergence --kl-divergence-base f16.logits
+```
+
+A same-top-p and mean KLD near the table above mean the cost is the model's,
+not this engine's; a much smaller one would point at the row format and make the
+per-plane split the next step.
+
+The row format is pinned independently of any model: `tests/families/qwen/
+qwen4exp/kv_storage_test.cpp` decodes the Q8_0 rows on the host from
+`kv_layout.hpp`'s own description and requires `Attention` and
+`WmmaCausalAttention` to agree with the f16 kernels over that shadow cache
+**bit for bit** (24 and 16 query heads, dense and block-sparse, dense and
+masked), checks every non-zero block against full scale and half a step of its
+scale, and checks that a decode-requantize is a fixed point.

@@ -1222,6 +1222,10 @@ struct SnapshotHeader {
   float rope_beta_fast;
   float rope_beta_slow;
   std::array<std::int32_t, Config::kMaxPleNgram - 1> ngram_prev;
+  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0. It sits
+  /// in the padding ahead of `payload_bytes`, so a payload written before the
+  /// field existed reads back as f16, which is what it is.
+  std::uint32_t kv_dtype;
   std::uint64_t payload_bytes;
 };
 static_assert(std::is_trivially_copyable_v<SnapshotHeader>);
@@ -1239,6 +1243,7 @@ SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
   h.conv_elems = (c.ssm_conv_kernel - 1) * heads.SsmConvChannels();
   h.state_elems = heads.ssm_v * heads.ssm_dim * heads.ssm_dim;
   h.kv_row = heads.AttentionKvDim();
+  h.kv_dtype = static_cast<std::uint32_t>(session.kv_dtype());
   h.indexer_head_dim = c.indexer_head_dim;
   h.compress_ratio = c.compress_ratio;
   h.hc_dim = c.HcDim();
@@ -1263,11 +1268,20 @@ SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
 }
 
 /// Whether `h` describes this executor's geometry (positions aside).
+/// The payload's storage. `kv_dtype` occupies padding that a header written
+/// before the field existed left zero, so anything that is not Q8_0 reads as
+/// f16 -- the only storage those payloads can hold.
+KvDtype StoredKvDtype(const SnapshotHeader& h) {
+  return h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ8_0)
+             ? KvDtype::kQ8_0
+             : KvDtype::kF16;
+}
+
 bool SameGeometry(const SnapshotHeader& h, const SnapshotHeader& mine) {
   return h.magic == mine.magic && h.num_layers == mine.num_layers &&
          h.full_attention_interval == mine.full_attention_interval &&
          h.conv_elems == mine.conv_elems && h.state_elems == mine.state_elems &&
-         h.kv_row == mine.kv_row &&
+         h.kv_row == mine.kv_row && StoredKvDtype(h) == StoredKvDtype(mine) &&
          h.indexer_head_dim == mine.indexer_head_dim &&
          h.compress_ratio == mine.compress_ratio && h.hc_dim == mine.hc_dim &&
          h.ple_elems == mine.ple_elems && h.has_mtp == mine.has_mtp &&
@@ -1316,8 +1330,10 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
               std::uint64_t{h.ple_elems} * sizeof(float), "PLE history")) {
     return 0;
   }
-  const std::uint64_t kv_bytes =
-      std::uint64_t{h.position} * h.kv_row * sizeof(__half);
+  // The trunk's rows take this payload's storage; the predictor's own rows
+  // and the indexer's stay f16, so their arithmetic keeps h.kv_row * 2.
+  const std::uint64_t kv_row_bytes = KvRowBytes(h.kv_row, StoredKvDtype(h));
+  const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);
   const std::uint32_t index_begin = h.blocks * h.compress_ratio;
@@ -1328,9 +1344,9 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
     if (((il + 1) % h.full_attention_interval) == 0) {
       const auto* at = attention(il);
       if (!region(at != nullptr ? at->k_cache : nullptr, kv_bytes, "K cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half)) ||
+                  kv_row_bytes) ||
           !region(at != nullptr ? at->v_cache : nullptr, kv_bytes, "V cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half))) {
+                  kv_row_bytes)) {
         return 0;
       }
       // Serialize only unpooled rows, in chronological order. The physical
@@ -1377,6 +1393,7 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
             "draft pooled keys",
             std::uint64_t{h.indexer_head_dim} * sizeof(__half), true, true))
       return 0;
+    // The predictor's own rows stay f16 whatever the trunk stores.
     const std::uint64_t mtp_kv_bytes =
         std::uint64_t{h.mtp_position} * h.kv_row * sizeof(__half);
     if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
@@ -2335,6 +2352,7 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   attn.rope = session.vision_input_.rope();
   attn.k_cache = session.mtp_.k_cache;
   attn.v_cache = session.mtp_.v_cache;
+  attn.kv_dtype = session.mtp_.kv_dtype;
   attn.index_k = session.mtp_.index_k;
   attn.block_k = session.mtp_.block_k;
   // The draft block's attention runs at its own position.
@@ -2369,11 +2387,11 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
               std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
     kv.rows = 2 * heads.AttentionKvDim();
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
-        !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
-                          nullptr, attn.k_cache, attn.v_cache, n, 0,
-                          heads.attn_kv, heads.attn_dim, c.rotary_dim,
-                          &session.control_->mtp_position, c.rope_theta,
-                          c.rms_eps, stream_, attn.rope, false, yarn_)) {
+        !PrepareAttention(
+            s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr, nullptr,
+            attn.k_cache, attn.v_cache, n, 0, heads.attn_kv, heads.attn_dim,
+            c.rotary_dim, &session.control_->mtp_position, c.rope_theta,
+            c.rms_eps, stream_, attn.rope, false, yarn_, attn.kv_dtype)) {
       AssignError(error_msg, "MTP cache projection failed");
       return false;
     }

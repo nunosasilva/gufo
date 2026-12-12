@@ -140,6 +140,19 @@
   ],
   "options": [
     {
+      "name": "--kv-dtype",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "Storage of the trunk's persistent K/V rows: f16 (default) or q8_0, which halves the session state and the K/V checkpoint payloads"
+    },
+    {
       "name": "--dflash-model",
       "type": "path",
       "commands": [

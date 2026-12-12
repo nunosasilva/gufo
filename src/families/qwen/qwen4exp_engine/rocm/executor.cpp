@@ -1344,6 +1344,7 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   const auto& state = *s->state_;
   s->account_ = state.account();
   s->allocated_bytes_ = state.allocated_bytes();
+  s->kv_dtype_ = static_cast<int>(options_.kv_dtype);
   for (std::uint32_t il = 0; il < c.num_layers; ++il) {
     const auto& ids = layout.layers[il];
     if (c.IsLinearLayer(il)) {
@@ -1354,6 +1355,7 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
       auto& at = s->attention_[il];
       at.k_cache = state.data<__half>(ids.k);
       at.v_cache = state.data<__half>(ids.v);
+      at.kv_dtype = static_cast<int>(options_.kv_dtype);
       at.index_k = state.data<float>(ids.index_k);
       at.block_k = state.data<__half>(ids.block_k);
       s->kv_regions_.push_back(state.region(ids.k));
@@ -1369,6 +1371,9 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
     s->mtp_.target_hidden = state.data<float>(layout.mtp_target_hidden);
     s->mtp_.k_cache = state.data<__half>(ids.k);
     s->mtp_.v_cache = state.data<__half>(ids.v);
+    // The predictor's rows are allocated as f16 by DeclareSessionState, so its
+    // storage is fixed here rather than following the trunk's.
+    s->mtp_.kv_dtype = static_cast<int>(KvDtype::kF16);
     s->mtp_.index_k = state.data<float>(ids.index_k);
     s->mtp_.block_k = state.data<__half>(ids.block_k);
     s->mtp_.h = state.data<float>(layout.mtp_h);
@@ -1801,7 +1806,14 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   const MixerHeads& heads = model_->trunk_heads();
   SessionStateLayout layout(kKvTileRows);
   auto& state = layout.state;
-  const std::size_t kv_row = heads.AttentionKvDim() * sizeof(__half);
+  // The trunk's K/V rows take `KvDtype`; the MTP block's below stay f16. A
+  // quantized row is whole 32-value blocks, which Model::Load also checks --
+  // here, where the row bytes are computed, is where it has to hold.
+  if (options_.kv_dtype == KvDtype::kQ8_0 && !KvQ8able(heads.AttentionKvDim()))
+    throw std::invalid_argument(
+        "qwen4exp: Q8_0 K/V rows need a K/V width of whole 32-value blocks");
+  const std::size_t kv_row =
+      KvRowBytes(heads.AttentionKvDim(), options_.kv_dtype);
   const std::size_t index_bytes =
       std::size_t{IndexerCapacity(c, options_.max_batch, max_context)} *
       c.indexer_head_dim * sizeof(float);
@@ -2008,21 +2020,25 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
     if (a.k_cache != nullptr && s.position_ != 0)
       RerotateKeys(a.k_cache, a.k_cache, 0, s.position_,
                    model_->trunk_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
-                   c.rope_theta, a.rope, from, to, stream_);
+                   c.rope_theta, a.rope, from, to, stream_, a.kv_dtype);
     if (a.block_k != nullptr && s.blocks_ != 0 && c.compress_ratio != 0)
+      // The indexer's pooled keys stay f16 whatever the trunk stores.
       RerotateKeys(a.block_k, a.block_k, 0, s.blocks_, 1, c.indexer_head_dim,
                    c.rotary_dim, c.compress_ratio, c.rope_theta, a.rope, from,
-                   to, stream_);
+                   to, stream_, static_cast<int>(KvDtype::kF16));
   }
   const auto* mtp_rope = s.vision_input_.rope();
   if (s.mtp_.k_cache != nullptr && s.mtp_.position != 0)
+    // The predictor's own rows stay f16 whatever the trunk stores.
     RerotateKeys(s.mtp_.k_cache, s.mtp_.k_cache, 0, s.mtp_.position,
                  model_->draft_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
-                 c.rope_theta, mtp_rope, from, to, stream_);
+                 c.rope_theta, mtp_rope, from, to, stream_,
+                 static_cast<int>(KvDtype::kF16));
   if (s.mtp_.block_k != nullptr && s.mtp_.blocks != 0 && c.compress_ratio != 0)
     RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
                  c.indexer_head_dim, c.rotary_dim, c.compress_ratio,
-                 c.rope_theta, mtp_rope, from, to, stream_);
+                 c.rope_theta, mtp_rope, from, to, stream_,
+                 static_cast<int>(KvDtype::kF16));
   if (hipStreamSynchronize(stream_) != hipSuccess ||
       hipGetLastError() != hipSuccess) {
     AssignError(error_msg, "dynamic YaRN re-rotation failed");
@@ -2038,19 +2054,24 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   return true;
 }
 
-void Executor::CopyNativeKeys(const Session& s, const __half* rows,
+void Executor::CopyNativeKeys(const Session& s, const void* rows,
                               std::uint32_t first, std::uint32_t count,
                               bool pooled, const qwen::vision::DeviceRope* rope,
-                              __half* destination, hipStream_t stream,
-                              bool draft) const {
+                              void* destination, hipStream_t stream,
+                              KvDtype dtype, bool draft) const {
   const Config& c = config();
   const auto heads = pooled  ? 1U
                      : draft ? model_->draft_heads().attn_kv
                              : model_->trunk_heads().attn_kv;
   const auto dim = pooled ? c.indexer_head_dim : c.head_dim;
-  RerotateKeys(rows + std::size_t{first} * heads * dim, destination, first,
-               count, heads, dim, c.rotary_dim, pooled ? c.compress_ratio : 1,
-               c.rope_theta, rope, s.yarn_rope_, YarnRope{}, stream);
+  // Rows are addressed in bytes: a quantized trunk row is 544 B, not 1,024.
+  const std::size_t row_bytes = models::qwen4exp::KvRowBytes(
+      static_cast<std::uint32_t>(heads * dim), dtype);
+  const auto* source =
+      static_cast<const std::uint8_t*>(rows) + (std::size_t{first} * row_bytes);
+  RerotateKeys(source, destination, first, count, heads, dim, c.rotary_dim,
+               pooled ? c.compress_ratio : 1, c.rope_theta, rope, s.yarn_rope_,
+               YarnRope{}, stream, static_cast<int>(dtype));
 }
 
 void Executor::AdoptYarnFactor(Session& s, float factor) {

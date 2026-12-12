@@ -412,7 +412,8 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
                 l.attn_k_norm.f32(), nullptr, nullptr, session.mtp_.k_cache,
                 session.mtp_.v_cache, n, 0, heads.attn_kv, heads.attn_dim,
                 c.rotary_dim, &session.control_->mtp_position, c.rope_theta,
-                c.rms_eps, stream_, session.vision_input_.rope(), false, yarn_))
+                c.rms_eps, stream_, session.vision_input_.rope(), false, yarn_,
+                session.mtp_.kv_dtype))
           return Fail(error, "batched MTP cache projection failed");
         StoreRows(base.ik + std::size_t{offsets[i]} * c.indexer_head_dim,
                   session.mtp_.index_k, n, c.indexer_head_dim,
@@ -461,6 +462,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
       attention.rope = session.vision_input_.rope();
       attention.k_cache = session.mtp_.k_cache;
       attention.v_cache = session.mtp_.v_cache;
+      attention.kv_dtype = session.mtp_.kv_dtype;
       attention.index_k = session.mtp_.index_k;
       attention.block_k = session.mtp_.block_k;
       const bool sparse = session.mtp_.position + n > c.indexer_top_k;

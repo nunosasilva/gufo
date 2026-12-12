@@ -187,8 +187,8 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
             nullptr, yarn);
     q::Rope(k.get(), n, kKvHeads, kDim, rotary, pos.get(), 1e7F, nullptr,
             nullptr, yarn);
-    q::StoreKv(k.get(), k_ref.get(), n, kKvWidth, pos.get(), nullptr);
-    q::StoreKv(v.get(), v_ref.get(), n, kKvWidth, pos.get(), nullptr);
+    q::StoreKv(k.get(), k_ref.get(), n, kKvWidth, pos.get(), nullptr, 0);
+    q::StoreKv(v.get(), v_ref.get(), n, kKvWidth, pos.get(), nullptr, 0);
     CheckHip(hipDeviceSynchronize(), "preparation reference ready");
     if (replay == 0) {
       CheckHip(
@@ -372,20 +372,20 @@ void CheckRerotation(const std::vector<float>& path, std::uint32_t rows,
              "re-rotation input");
     q::Rope(work.get(), rows, kKvHeads, kDim, 64, pos.get(), 1e7F, nullptr,
             nullptr, rope_for(factor));
-    q::StoreKv(work.get(), cache->get(), rows, kKvWidth, pos.get(), nullptr);
+    q::StoreKv(work.get(), cache->get(), rows, kKvWidth, pos.get(), nullptr, 0);
   };
   write(path.front(), &rotated);
   write(path.back(), &expected);
   for (std::size_t hop = 1; hop + 1 < path.size(); ++hop)
     q::RerotateKeys(rotated.get(), rotated.get(), 0, rows, kKvHeads, kDim, 64,
                     1, 1e7F, nullptr, rope_for(path[hop - 1]),
-                    rope_for(path[hop]), nullptr);
+                    rope_for(path[hop]), nullptr, 0);
   const std::size_t skipped = std::size_t{first} * kKvWidth;
   HipBuffer<__half> last(count);
   q::RerotateKeys(rotated.get() + skipped, last.get(), first, rows - first,
                   kKvHeads, kDim, 64, 1, 1e7F, nullptr,
                   rope_for(path[path.size() - 2]), rope_for(path.back()),
-                  nullptr);
+                  nullptr, 0);
   CheckHip(hipDeviceSynchronize(), "re-rotation");
   std::vector<__half> got(count - skipped), want(count);
   CheckHip(hipMemcpy(got.data(), last.get(), got.size() * sizeof(__half),
@@ -657,7 +657,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
                               mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
-                              nullptr)) {
+                              nullptr, false, 0)) {
     throw std::runtime_error("WMMA attention rejected the model geometry");
   }
   CheckHip(hipDeviceSynchronize(), "attention synchronization");
@@ -667,7 +667,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
                               mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
-                              nullptr)) {
+                              nullptr, false, 0)) {
     throw std::runtime_error("WMMA attention replay rejected the geometry");
   }
   const auto replay = Download(&d_wmma, q_count);
@@ -680,7 +680,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
                                 mask_ptr, mask_words, d_wmma.get(), n_tokens,
                                 start_pos, kHeads, kKvHeads, kDim, kRatio,
-                                nullptr, true)) {
+                                nullptr, true, 0)) {
       throw std::runtime_error("last-tile attention rejected the geometry");
     }
     const auto tail = Download(&d_wmma, q_count);
@@ -1132,7 +1132,7 @@ void CheckChunks(std::uint32_t n, std::uint32_t split) {
     if (!q::WmmaCausalAttention(queries.get() + offset, gates.get() + offset,
                                 keys.get(), values.get(), nullptr, 0,
                                 out + offset, rows, start, kHeads, kKvHeads,
-                                kDim, kRatio, nullptr)) {
+                                kDim, kRatio, nullptr, false, 0)) {
       throw std::runtime_error("chunk attention rejected geometry");
     }
   };
@@ -1164,9 +1164,9 @@ void CheckWmmaLiveExtent() {
   // Both cases are refused before any launch, so the small buffers are safe.
   const auto accepts = [&](std::uint32_t n, std::uint32_t start,
                            std::uint32_t words) {
-    return q::WmmaCausalAttention(qv.get(), gate.get(), k.get(), v.get(),
-                                  mask.get(), words, out.get(), n, start,
-                                  kHeads, kKvHeads, kDim, kRatio, nullptr);
+    return q::WmmaCausalAttention(
+        qv.get(), gate.get(), k.get(), v.get(), mask.get(), words, out.get(), n,
+        start, kHeads, kKvHeads, kDim, kRatio, nullptr, false, 0);
   };
   // A row stride narrower than the live extent is a caller error.
   if (accepts(4, 131069, 1024))

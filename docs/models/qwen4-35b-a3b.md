@@ -42,6 +42,11 @@ predictor. It needs no extra file and is still faster than plain generation.
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
 
+Memory grows with the context in use: about 22.5 KiB per token. `--kv-dtype
+q8_0` stores the ten full-attention layers' K/V rows as Q8_0 instead of f16 and
+takes 13.1 KiB per token. As of December 2026, on an 892-token prompt it
+chooses the default storage's next token 95.2% of the time.
+
 ## Thinking
 
 Thinking is on by default. Requests choose how much the model thinks with

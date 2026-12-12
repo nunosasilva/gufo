@@ -27,6 +27,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -361,6 +362,13 @@ int RunQwen4expBenchmarkImpl(
   }
 
   std::string error;
+  qfn::KvDtype kv_dtype = qfn::KvDtype::kF16;
+  std::string kv_error;
+  if (!qfn::ResolveKvDtypeOption(options.provider_options, &kv_dtype,
+                                 &kv_error)) {
+    std::cerr << "Error: " << kv_error << '\n';
+    return 1;
+  }
   auto model = qfn::Model::Load(
       options.model_path,
       qfn::ModelOptions{
@@ -371,6 +379,7 @@ int RunQwen4expBenchmarkImpl(
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,
+          .kv_dtype = kv_dtype,
       },
       &error);
   if (model == nullptr) {

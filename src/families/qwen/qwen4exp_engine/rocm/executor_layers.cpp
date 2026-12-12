@@ -1261,9 +1261,13 @@ bool Executor::DefaultAttention(
       IndexerCapacity(c, options_.max_batch, max_context);
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
+    // The fused projection writes the K/V rows from its GEMM epilogue; a
+    // quantized cache takes the split route below, which quantizes by block
+    // (kv_layout.hpp). Both are compute-bound passes over weights.
     const bool fused_projection =
-        !projections_ready && WideProjections(n_tokens) &&
-        n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
+        options_.kv_dtype == KvDtype::kF16 && !projections_ready &&
+        WideProjections(n_tokens) && n_tokens <= options_.max_batch &&
+        DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
         heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64;
@@ -1288,7 +1292,7 @@ bool Executor::DefaultAttention(
           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
           s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
           heads.attn_kv, heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
-          c.rms_eps, stream_, s.rope, prefill_phase, yarn_);
+          c.rms_eps, stream_, s.rope, prefill_phase, yarn_, s.kv_dtype);
       if (!prepared) {
         UnpackQGate(s_.qg, l.attn_qkv.rows, s_.q, s_.attn_gate, s_.k, s_.v,
                     n_tokens, heads.attn, heads.attn_dim, kv_row, stream_);
@@ -1329,8 +1333,8 @@ bool Executor::DefaultAttention(
          c.rope_theta, stream_, s.rope, yarn_);
     Rope(s_.k, n_tokens, heads.attn_kv, heads.attn_dim, c.rotary_dim, pos,
          c.rope_theta, stream_, s.rope, yarn_);
-    StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
-    StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_);
+    StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_, s.kv_dtype);
+    StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_, s.kv_dtype);
   }
 
   // A sparse decode pass runs its whole indexer in one launch (see
@@ -1464,13 +1468,13 @@ bool Executor::DefaultAttention(
                      : nullptr,
                 mask_words_, s_.ctx + at(dense_rows), rows - dense_rows,
                 pos + dense_rows, heads.attn, heads.attn_kv, heads.attn_dim,
-                c.compress_ratio, stream_, last)) &&
+                c.compress_ratio, stream_, last, s.kv_dtype)) &&
            (dense_rows == 0 || (last && dense_rows != rows) ||
             WmmaCausalAttention(s_.q + at(0), s_.attn_gate + at(0), s.k_cache,
                                 s.v_cache, nullptr, mask_words_, s_.ctx + at(0),
                                 dense_rows, pos, heads.attn, heads.attn_kv,
-                                heads.attn_dim, c.compress_ratio, stream_,
-                                last));
+                                heads.attn_dim, c.compress_ratio, stream_, last,
+                                s.kv_dtype));
   };
   // One launch groups the sparse queries in fours from the first one past
   // the dense rows; a checkpoint there or a multiple of four after it (or
@@ -1522,7 +1526,7 @@ bool Executor::DefaultAttention(
                   c.compress_ratio, stream_, split ? s_.attn_lists : nullptr,
                   split ? s_.attn_counts : nullptr,
                   c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
-                  c.indexer_top_k);
+                  c.indexer_top_k, s.kv_dtype);
   const std::uint32_t q_dim = heads.AttentionQDim();
   const std::size_t ctx_count = static_cast<std::size_t>(n_tokens) * q_dim;
   // A decode batch's output projection reads the gate's Q8_1 rows.

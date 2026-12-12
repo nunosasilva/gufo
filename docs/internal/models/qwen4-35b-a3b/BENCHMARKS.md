@@ -171,3 +171,64 @@ token. At scale 1, measured for SC117 and trial-217 only, prefill and AR
 decode stayed within 0.2 points. MTP decode rose to +1.8% for SC117 (25/25
 drafts accepted) and +14.9% for trial-217, whose 24/24 against stock's 25/25
 costs one more verification cycle.
+
+## Q8_0 K/V cache
+
+As of December 12, 2026, `feat/qwen4exp-q8-kv` against `main` `42ab92b2`, this
+host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
+UD-Q4_K_XL, `gufo bench -p 2048 -n 64 -c 1 -r 2`, medians of two runs with the
+spread the tool reports.
+
+| Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 3,585 ± 10 | 3,524 ± 19 (−1.7%) | 61.3 ± 0.5 | 60.3 ± 0.9 (−1.6%) |
+| 200,000 | 2,883 ± 3 | 2,663 ± 13 (−7.6%) | 56.5 ± 0.1 | 55.3 ± 0.0 (−2.2%) |
+
+Decode is a wash. `-r 2` gives the range of two samples, so the ± is weak on
+its own; the stronger evidence is that the identical f16 cell moved 0.8% between
+sessions while no kernel changed. In the prefill column the sign reproduces in
+every session, but the 200,000-token q8_0 cell read 2,730 / 2,733 / 2,663, so
+quote its magnitude as −5 to −8% rather than exactly −7.6%.
+
+Two things cost this, and their sizes differ with depth. At a wide batch the
+f16 run keeps the fused `AttentionF16Gemm` (projection, norm and RoPE in one
+WMMA launch) and q8_0 takes `Dense + PrepareAttention`, because that epilogue
+cannot quantize in place: a roughly constant per-token cost, which is what the
+shallow cell shows. At depth a second, per-key-tile cost adds to it: staging a
+quantized tile is an 8-byte load plus its scale and, per pair of values, one
+conversion to half and one packed half2 multiply, where f16 copies one 16-byte
+`uint4`, and a
+deep prefill walks every key of the context for every query tile. That is why
+the penalty grows with context, and why decode is a wash instead: the indexer
+caps how many tiles decode reads (the f16 column barely moves from 61.3 to 56.5
+over 200,000 tokens). **The storage is a memory trade that costs prefill, not a
+speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
+--report` gives 0 B of scratch for all five families, the same as their f16
+twins; `AttentionKernel<4>`'s quantized twin needed `kBatch` 8 -> 4 to stay
+clean, which the concurrency table below (the only one that reaches that
+instantiation) was measured on.
+
+Concurrent serving, `gufo serve --sessions 8 --context 200704`, greedy, 64
+tokens per request, 2,010-token prompts so each request runs a fresh prefill,
+all sessions warmed first:
+
+| Users | f16 per user | f16 aggregate | q8_0 per user | q8_0 aggregate |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 59.8 | 59.8 | 58.9 | 58.9 |
+| 2 | 43.2 | 86.4 | 44.5 | 89.0 |
+| 4 | 34.3 | 137.4 | 34.2 | 136.8 |
+| 8 | 24.6 | 196.8 | 23.9 | 191.3 |
+
+Measured on this head, so the eight-user row is the cell that exercises
+`AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
+throughput is the same to within 1–3% either way; no cell favours the smaller
+rows, and the two-user cell favours q8_0 by as much as the eight-user cell
+favours f16, which is what run-to-run spread looks like at this sample size.
+
+State, from the same row widths the engine allocates: a full 200,704-token
+session's K/V is **3.828 GiB** as f16 and **2.034 GiB** as q8_0 (10 layers ×
+2 planes × 480 B saved per token). Beside 33.75 GiB of resident weights on a
+56 GiB device, the 22.25 GiB left fits **eight** fully-filled 200,000-token
+sessions where **five** fitted before. The checkpoints follow: a captured
+516-token prefix is 88,207,536 B as f16 and 83,253,936 B as q8_0, the
+difference being exactly `516 × 10 × 2 × 480`.

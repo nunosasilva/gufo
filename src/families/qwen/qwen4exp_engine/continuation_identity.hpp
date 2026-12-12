@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 
 namespace gufo::models::qwen4exp {
@@ -16,6 +17,8 @@ bool IsSha256Hex(std::string_view value) noexcept;
 /// `dflash2_fingerprint` (non-empty with a DFlash2 drafter, whose context
 /// window the cached states hold) is the drafter artifact's, under
 /// `dflash2_scheme`.
+/// `kv_dtype` joins the identity only when it is not f16, whose payloads keep
+/// the identity they carried before quantized rows existed.
 std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     const ModelTraits& traits, std::string_view artifact_fingerprint,
     std::string_view mtp_fingerprint, bool has_mtp, std::uint32_t max_context,
@@ -24,7 +27,8 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     std::string_view artifact_scheme = ext::kGgufIdentityScheme,
     std::string_view draft_scheme = ext::kGgufIdentityScheme,
     std::string_view dflash2_fingerprint = {},
-    std::string_view dflash2_scheme = ext::kGgufIdentityScheme);
+    std::string_view dflash2_scheme = ext::kGgufIdentityScheme,
+    KvDtype kv_dtype = KvDtype::kF16);
 
 std::vector<std::uint8_t> Qwen4expProcessIdentity(
     const void* model, std::uint32_t max_context, bool use_mtp,
