@@ -1,10 +1,17 @@
 // A wide copy verification (Executor::ForwardWide) must give every row the
 // logits of consecutive verification passes of at most eight rows, and a
 // rollback to any kept prefix must continue exactly as those passes cut back
-// at the same token. A small synthetic model keeps the production layer
-// geometry and weight formats (Q8_0 projections, Q4_K/Q5_1 experts, BF16
-// indexer, F16 router, PLE and the Q8_0 MTP block) with four trunk layers
-// and a reduced vocabulary and expert count, so no model file is loaded.
+// at the same token. A multi-session decode batch (Executor::ForwardBatch)
+// must give every row of every item the logits that session gets alone,
+// whatever the cohort's row count, row offsets and peers, and rollback plus
+// continuation must match the solo path (`--batch-oracle-only`). The wide
+// path is one session's chain of up to 64 rows; a cohort is many sessions of
+// at most eight rows each, so the batch oracle does not repeat the wide row
+// range, and its oracle is the solo path rather than a copy of the batched
+// pass. A small synthetic model keeps the production layer geometry and weight
+// formats (Q8_0 projections, Q4_K/Q5_1 experts, BF16 indexer, F16 router, PLE
+// and the Q8_0 MTP block) with four trunk layers and a reduced vocabulary and
+// expert count, so no model file is loaded.
 
 #include <hip/hip_runtime.h>
 
@@ -26,6 +33,9 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+// kVecBatch: the batch oracle derives its cohort widths from the executor's
+// own switches, as text_lora_test.cpp drives prompt arithmetic.
+#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -467,14 +477,69 @@ std::int32_t Argmax(std::span<const float> row) {
                                    row.begin());
 }
 
+/// A logit's bits, so a one-ulp difference stays visible in the report.
+std::string FloatBits(float value) {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  std::string out(8, '0');
+  for (int i = 7; i >= 0; --i, bits >>= 4)
+    out[static_cast<std::size_t>(i)] = "0123456789abcdef"[bits & 0xfU];
+  return out;
+}
+
+/// Names the first logit that differs and its bits. `vocab` is one logit row,
+/// or zero to report the index of a flat span; `what` carries the session.
+/// Empty when every logit is finite and bit-identical.
+std::string LogitDifference(std::span<const float> expected,
+                            std::span<const float> actual, std::uint32_t vocab,
+                            const std::string& what) {
+  if (expected.size() != actual.size())
+    return what + ": row counts differ";
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    if (std::isfinite(expected[i]) && std::isfinite(actual[i]) &&
+        std::memcmp(&expected[i], &actual[i], sizeof(float)) == 0)
+      continue;
+    const auto row = vocab == 0 ? std::size_t{0} : i / vocab;
+    const auto col = vocab == 0 ? i : i % vocab;
+    return what + " row=" + std::to_string(row) +
+           " col=" + std::to_string(col) + ": expected " +
+           std::to_string(expected[i]) + " [" + FloatBits(expected[i]) +
+           "] got " + std::to_string(actual[i]) + " [" + FloatBits(actual[i]) +
+           "]";
+  }
+  return {};
+}
+
+/// Every logit must be finite and bit-identical; the first that is not is
+/// named by row, column and bits.
 void RequireExact(std::span<const float> expected,
-                  std::span<const float> actual, const std::string& what) {
-  const auto finite = [](float v) { return std::isfinite(v); };
-  if (expected.size() != actual.size() ||
-      !std::all_of(expected.begin(), expected.end(), finite) ||
-      !std::all_of(actual.begin(), actual.end(), finite) ||
-      std::memcmp(expected.data(), actual.data(), expected.size_bytes()) != 0)
-    throw std::runtime_error(what);
+                  std::span<const float> actual, const std::string& what,
+                  std::uint32_t vocab = 0) {
+  auto difference = LogitDifference(expected, actual, vocab, what);
+  if (!difference.empty())
+    throw std::runtime_error(difference);
+}
+
+/// A speculative session prefilled with `length` tokens; `salt` shifts the
+/// prompt, so two sessions of one length still hold different history.
+std::unique_ptr<Session> PrefillSession(const Executor& exec,
+                                        std::uint32_t length,
+                                        std::uint32_t salt) {
+  std::string error;
+  auto session =
+      exec.CreateSession(gufo::core::SessionMode::kSpeculative, 2304, &error);
+  if (!session)
+    Throw("speculative prefill session", error);
+  const auto vocab = exec.config().vocab_size;
+  std::vector<std::int32_t> prompt(length);
+  for (std::uint32_t t = 0; t < length; ++t)
+    prompt[t] = static_cast<std::int32_t>(
+        (t * 2246822519U + 7919U * salt + 29U) % (vocab - 2));
+  std::vector<float> logits(vocab);
+  if (!exec.Forward(*session, prompt, 1, logits.data(),
+                    Executor::ForwardMode::kPrefill, &error))
+    Throw("speculative prefill", error);
+  return session;
 }
 
 // Each width warms, captures and replays twice with different token histories.
@@ -527,7 +592,8 @@ void DecodeGraphChecks(const Executor& exec) {
           RequireExact(
               expected, actual,
               "eager/replay logits differ: width=" + std::to_string(width) +
-                  " pass=" + std::to_string(pass));
+                  " pass=" + std::to_string(pass),
+              c.vocab_size);
           const auto count = Access::Graphs(*replay);
           if ((pass == 0 && count != 0) || (pass == 1 && count == 0) ||
               (pass > 1 && count != graphs))
@@ -724,21 +790,6 @@ int WideChecks(const Executor& exec) {
   const auto vocab = exec.config().vocab_size;
   std::string error;
   int failures = 0;
-  const auto prefill = [&](std::uint32_t length) {
-    auto session =
-        exec.CreateSession(gufo::core::SessionMode::kSpeculative, 2304, &error);
-    if (!session)
-      Throw("wide session", error);
-    std::vector<std::int32_t> prompt(length);
-    for (std::uint32_t t = 0; t < length; ++t)
-      prompt[t] =
-          static_cast<std::int32_t>((t * 2246822519U + 29U) % (vocab - 2));
-    std::vector<float> logits(vocab);
-    if (!exec.Forward(*session, prompt, 1, logits.data(),
-                      Executor::ForwardMode::kPrefill, &error))
-      Throw("wide prefill", error);
-    return session;
-  };
   // Three decode steps after the kept prefix, greedy from its last row.
   const auto continue_from = [&](Session& session, std::int32_t token) {
     std::vector<float> out;
@@ -762,7 +813,7 @@ int WideChecks(const Executor& exec) {
            {n, 1U, 7U, 8U, 9U, 16U, 17U, 40U, 56U, 57U, n - 1}) {
         if (keep == 0 || keep > n)
           continue;
-        auto wide = prefill(prompt);
+        auto wide = PrefillSession(exec, prompt, 0);
         std::vector<float> wide_rows(std::size_t{n} * vocab);
         if (!exec.ForwardWide(*wide, chain, &error) ||
             !exec.SelectBatchLogits(0, n, wide_rows.data(), &error))
@@ -771,7 +822,7 @@ int WideChecks(const Executor& exec) {
           Throw("wide rollback", error);
         // Consecutive passes of at most eight rows, the one holding the
         // last kept token cut back to it.
-        auto reference = prefill(prompt);
+        auto reference = PrefillSession(exec, prompt, 0);
         std::vector<float> rows;
         for (std::uint32_t first = 0; first < keep; first += 8) {
           const auto count = std::min(8U, n - first);
@@ -803,6 +854,174 @@ int WideChecks(const Executor& exec) {
     }
   }
   return failures == 0 ? 0 : 1;
+}
+
+/// A multi-session decode batch must give every row of every item the logits
+/// that session gets when it decodes alone: neither a row's offset inside the
+/// cohort, nor the cohort's row count (MatrixRows switches at kVecBatch rows,
+/// ExpertMatrixRows at 4 * kVecBatch), nor its peers may change a row's
+/// arithmetic. After a rollback to a kept prefix, three more batched steps
+/// must also continue exactly as the same keep-and-continue does solo.
+void BatchChecks(const Executor& exec) {
+  const std::uint32_t vocab = exec.config().vocab_size;
+  std::string error;
+  // The widths come from the executor's own tuning and caps, so a retune that
+  // moves a switch cannot silently stop these cohorts straddling it. An item
+  // carries at most kDecodeRows = 8 rows and a pass at most
+  // kBatchSessions = 8 items; batch.cpp fits that product inside
+  // Executor::kHookParkedRows, which the widest cohort must also fit.
+  constexpr std::uint32_t vec = rocm::kVecBatch;
+  constexpr std::uint32_t kItemRows = 8;  // batch.cpp's kDecodeRows
+  constexpr std::uint32_t kSessions = 8;  // batch.cpp's kBatchSessions
+  static_assert(vec >= 4U && vec % 2 == 0 && vec <= kItemRows,
+                "a cohort item must straddle MatrixRows and fit kDecodeRows");
+  static_assert(kSessions * kItemRows <= Executor::kHookParkedRows,
+                "a cohort must fit the executor's parked rows");
+  // Chain rows per session. Cohort rows vec and vec + 1 straddle MatrixRows,
+  // 4 * vec and 4 * vec + 1 straddle ExpertMatrixRows, and the two
+  // eight-session cohorts are production's 59-row maximum and the full
+  // 8 x 8 = 64-row budget.
+  const std::vector<std::vector<std::uint32_t>> cohorts{
+      {vec / 2, vec / 2},
+      {vec, 1},
+      {vec, 1, 5, 3},
+      {vec, vec, vec, vec},
+      {vec, vec, vec, vec, 1},
+      {kItemRows, kItemRows, kItemRows, kItemRows, kItemRows, kItemRows,
+       kItemRows, 3},
+      {kItemRows, kItemRows, kItemRows, kItemRows, kItemRows, kItemRows,
+       kItemRows, kItemRows},
+  };
+  // Cohorts share a prompt length by position, so the same KV, positions and
+  // indexer blocks are compared under different row counts and offsets. The
+  // lengths stay inside the focused executor's narrow batch and, against its
+  // reduced sparse budget, put the later sessions over indexer_top_k.
+  const auto prompt_length = [](std::size_t index) {
+    return 24U + 13U * static_cast<std::uint32_t>(index);
+  };
+  for (const auto& lengths : cohorts) {
+    const std::size_t n = lengths.size();
+    std::vector<std::unique_ptr<Session>> batched;
+    std::vector<std::unique_ptr<Session>> solo;
+    std::vector<std::vector<std::int32_t>> chains;
+    std::vector<std::uint32_t> keeps;
+    std::uint32_t rows = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto length = lengths[i];
+      const auto index = static_cast<std::uint32_t>(i);
+      batched.push_back(PrefillSession(exec, prompt_length(i), index));
+      solo.push_back(PrefillSession(exec, prompt_length(i), index));
+      auto& chain = chains.emplace_back(length);
+      for (std::uint32_t t = 0; t < length; ++t)
+        chain[t] = static_cast<std::int32_t>(
+            (t * 40503U + prompt_length(i) + 7919U * index) %
+            static_cast<std::uint32_t>(vocab - 2));
+      // A different kept prefix per session: the anchor, mid-chain rows, a row
+      // near the last and, for some sessions, the whole chain (no rollback),
+      // so rolled-back sessions always sit beside one that kept everything.
+      keeps.push_back(1U + (3U * index) % length);
+      rows += length;
+    }
+    // Every failure below names the cohort that produced it; the lengths and
+    // keeps are only obvious from here.
+    std::string label =
+        "batch oracle rows=" + std::to_string(rows) + " lengths=";
+    for (std::size_t i = 0; i < n; ++i)
+      label += (i == 0 ? "" : ",") + std::to_string(lengths[i]);
+    label += " keeps=";
+    for (std::size_t i = 0; i < n; ++i)
+      label += (i == 0 ? "" : ",") + std::to_string(keeps[i]);
+    // One batched pass for the cohort, its rows selected the way production
+    // selects each session's logits.
+    std::vector<Executor::BatchItem> items;
+    for (std::size_t i = 0; i < n; ++i)
+      items.push_back({batched[i].get(), chains[i], chains[i].size() > 1});
+    if (!exec.ForwardBatch(items, &error))
+      Throw(label + " pass", error);
+    std::vector<std::vector<float>> batched_rows(n);
+    std::uint32_t offset = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      batched_rows[i].assign(std::size_t{lengths[i]} * vocab, 0.0F);
+      if (!exec.SelectBatchLogits(offset, lengths[i], batched_rows[i].data(),
+                                  &error))
+        Throw(label + " logits", error);
+      offset += lengths[i];
+    }
+    // Two peers of one cohort must not produce the same row, or every
+    // comparison here would hold vacuously.
+    if (n > 1 && std::memcmp(batched_rows[0].data(), batched_rows[1].data(),
+                             std::size_t{vocab} * sizeof(float)) == 0)
+      throw std::runtime_error(label + ": fixture logits are row-independent");
+    // Every session alone: one verification pass of at most eight rows, the
+    // only oracle that does not share the pass.
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto context = label + " session=" + std::to_string(i);
+      std::vector<float> solo_rows(std::size_t{lengths[i]} * vocab);
+      if (!exec.Forward(*solo[i], chains[i], lengths[i], solo_rows.data(),
+                        lengths[i] > 1 ? Executor::ForwardMode::kVerify
+                                       : Executor::ForwardMode::kDecode,
+                        &error))
+        Throw(context + " solo pass", error);
+      RequireExact(solo_rows, batched_rows[i], context, vocab);
+      if (batched[i]->position() != solo[i]->position())
+        Throw(context + " position",
+              "batched " + std::to_string(batched[i]->position()) + " solo " +
+                  std::to_string(solo[i]->position()));
+    }
+    // Keep each session's prefix, then continue three steps for the whole
+    // cohort in one batched pass per step, so every session's continuation
+    // runs beside peers that were cut back elsewhere and a GDN state rebuild
+    // that is right only once cannot pass. `next[i]` is the argmax of row
+    // keeps[i] - 1, whose logits the pass above already proved equal to the
+    // solo ones, so the continuation does not read its own frontier.
+    std::vector<std::int32_t> next(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto frontier = std::size_t{keeps[i] - 1} * vocab;
+      next[i] = Argmax(
+          std::span<const float>(batched_rows[i].data() + frontier, vocab));
+      if (keeps[i] < lengths[i]) {
+        if (!exec.Rollback(*batched[i], keeps[i], &error))
+          Throw(label + " rollback", error);
+        if (!exec.Rollback(*solo[i], keeps[i], &error))
+          Throw(label + " solo rollback", error);
+      }
+    }
+    for (std::uint32_t step = 0; step < 3; ++step) {
+      std::vector<Executor::BatchItem> progress;
+      for (std::size_t i = 0; i < n; ++i)
+        progress.push_back({batched[i].get(),
+                            std::span<const std::int32_t>(&next[i], 1), false});
+      if (!exec.ForwardBatch(progress, &error))
+        Throw(label + " continuation", error);
+      std::vector<float> continued(std::size_t{n} * vocab);
+      for (std::size_t i = 0; i < n; ++i)
+        if (!exec.SelectBatchLogits(static_cast<std::uint32_t>(i), 1,
+                                    continued.data() + i * vocab, &error))
+          Throw(label + " continuation logits", error);
+      for (std::size_t i = 0; i < n; ++i) {
+        const auto context = label + " session=" + std::to_string(i) +
+                             " step=" + std::to_string(step);
+        std::vector<float> solo_continued(vocab);
+        if (!exec.Forward(*solo[i], std::span<const std::int32_t>(&next[i], 1),
+                          1, solo_continued.data(),
+                          Executor::ForwardMode::kDecode, &error))
+          Throw(context + " solo continuation", error);
+        RequireExact(
+            solo_continued,
+            std::span<const float>(continued.data() + i * vocab, vocab),
+            context, vocab);
+        if (batched[i]->position() != solo[i]->position())
+          Throw(context + " position",
+                "batched " + std::to_string(batched[i]->position()) + " solo " +
+                    std::to_string(solo[i]->position()));
+        // The two sides are bit-identical above, so either row's argmax leads
+        // both to the same next token.
+        next[i] = Argmax(solo_continued);
+      }
+    }
+    std::cout << label
+              << ": logits and three-step rollback continuation exact\n";
+  }
 }
 
 void InvalidRouterChecks(Executor& exec, const rocm::DeviceModel& model) {
@@ -1158,7 +1377,9 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--decode-graph-only";
   const bool router_only =
       argc == 2 && std::string_view(argv[1]) == "--invalid-router-only";
-  const bool focused = graph_only || router_only;
+  const bool batch_only =
+      argc == 2 && std::string_view(argv[1]) == "--batch-oracle-only";
+  const bool focused = graph_only || router_only || batch_only;
   if (argc != 1 && !focused)
     return 2;
   try {
@@ -1217,6 +1438,11 @@ int main(int argc, char** argv) {
     }
     if (graph_only) {
       DecodeGraphChecks(*exec);
+      return 0;
+    }
+    if (batch_only) {
+      BatchChecks(*exec);
+      std::cout << "multi-session batches match solo decoding\n";
       return 0;
     }
     CheckQ6KUploadAndExecution();

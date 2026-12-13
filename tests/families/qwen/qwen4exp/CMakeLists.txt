@@ -281,6 +281,14 @@ add_test(NAME qwen4exp.invalid_expert_routing
   COMMAND qwen4exp_wide_verification_test --invalid-router-only)
 set_tests_properties(qwen4exp.invalid_expert_routing PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
+# The multi-session batch oracle: every row of a batched decode cohort must
+# match the logits that row's session gets decoding alone, at any offset, row
+# count and cohort composition, and rollback plus continuation must too. Its
+# cohorts hold up to 16 live sessions at once, so they run alone.
+add_test(NAME qwen4exp.batch_oracle
+  COMMAND qwen4exp_wide_verification_test --batch-oracle-only)
+set_tests_properties(qwen4exp.batch_oracle PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35" RUN_SERIAL TRUE)
 # The rope phase and RMS checks compare against the scalar CPU oracle.
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)
