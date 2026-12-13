@@ -399,3 +399,63 @@ drops from 6.5–7.6 s to 0.39–0.49 s. That is what the missing 3–5 GiB buys
 Cold prefill, from zero, mode-independent: 21.25 s / **3,016 tok/s** at 64 k,
 43.68 s / 2,932 at 128 k, 62.46 s / 2,884 at 180 k — 4 % slower across 2.8x the
 depth. Tokens per step are flat with depth for both drafters.
+
+## Prefill and the drafter (December 13, 2026)
+
+Prefill runs the draft block over the prompt for MTP, and nothing at all for
+DFlash2, so the drafter choice is not free on the prompt side. UD-Q4_K_XL,
+greedy, medians of two runs (spread ≤1.2 %), `gufo bench -p <n> -n 128 -d
+<depth> -r 2` at the **f16 K/V default** (the served table below is q8_0; q8_0
+costs a further ~2.4 % of prefill shallow and ~5–8 % at depth, per the K/V
+section above), pp in tokens/s:
+
+| cell (f16 K/V) | AR | MTP | DFlash2 |
+| --- | ---: | ---: | ---: |
+| pp2048, depth 0 | 3,583 | 3,430 (−4.3 %) | 3,577 (−0.2 %) |
+| pp8192, depth 0 | 3,634 | 3,435 (−5.5 %) | 3,611 (−0.6 %) |
+| pp2048, depth 32 k | 3,227 | 3,003 (−7.0 %) | 3,186 (−1.3 %) |
+| pp8192, depth 32 k | 3,402 | 3,129 (−8.0 %) | 3,368 (−1.0 %) |
+| tg128, depth 0 | 61.4 | 91.2 | 88.0 |
+| tg128, depth 32 k | 58.3 | 242.1 | 197.6 |
+
+**MTP costs prefill 4.3–8.0 %**, and the cost grows with depth — the draft
+block attends over the whole prompt. **DFlash2 costs nothing measurable**
+(−1.4 to +2.8 % across the cells, no consistent sign): it encodes nothing during
+the prompt pass and starts its first draft round after the last layer.
+
+Under the tracer a `-p 8192` pass is 2,690.9 ms of GPU time in AR, +114.8 ms for
+MTP (+4.3 % GPU, +5.1 % wall) and +5.7 ms for DFlash2. MTP's share is the draft
+block over the prompt: `mul_mat_q8_decode_batch` ×8 (+40.4 ms), one extra
+full-width causal-attention launch (+17.9 ms), `HcMixEpilogue` (+11.6 ms),
+norms, quantization and the down projection (+15.4 ms over three kernels, the
+remaining ~4 ms the embedding blend), and ~22 ms more trunk MoE at unchanged
+launch counts. Before a process's first prefill MTP also pays a one-time GPU
+cost of about 120 ms (`copyBuffer` ×59,259 plus `SketchQ4KKernel`, ~0.5 s of
+wall time) that `gufo bench` does not attribute to the prompt.
+
+Prefill through the server, one distinct fresh prompt per request so nothing is
+a cache hit (`cached_tokens = 0` on all 180 requests), q8_0 K/V, aggregate = Σ
+prompt tokens ÷ the slowest first token:
+
+| prompt | mode | 1 | 2 | 4 | 8 sessions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2,048 | AR | 3,365 | 3,142 | 3,031 | 2,933 |
+| 2,048 | MTP | 3,174 | 3,042 | 2,921 | 2,850 |
+| 8,192 | AR | 3,210 | 3,144 | 3,111 | 3,113 |
+| 8,192 | MTP / DFlash2 | 3,097 / 3,246 | 3,046 / 3,098 | 2,993 / 3,035 | 2,970 / 3,040 |
+
+**Prefill does not batch across sessions.** `NextPrefill` returns a single
+request index and one `TextRunner::Prefill` runs per step, so eight simultaneous
+2,048-token prompts are served serially and their first tokens arrive as a
+staircase, 606 → 1,311 → … → 5,666 ms. Concurrency therefore costs **3.0 / 4.1 /
+6.3 %** of aggregate prefill at 8 k prompts (AR / MTP / DFlash2) and 12.8 / 10.2 %
+at 2 k, where the prompts are too short to amortise the per-chunk overhead.
+
+Serving also runs **11.7 % behind `gufo bench` at 8,192 tokens** (3,210 against
+3,634), though the two differ in storage as well as shape. The shape part is
+known: the server sends 4,096-token chunks, so a 8,192-token prompt costs one
+extra chunk boundary plus a trailing 54-token chunk (614 tok/s, 88 ms ≈ 3.5 % of
+the cell), where bench sends one 8,192-row pass.
+
+The historical figures reproduce: 3,583 tok/s at `-p 2048` depth 0 against the
+3,596 documented f16 row (−0.4 %), with −0.6 % session drift across the sweep.
