@@ -10,7 +10,7 @@
 // kernel, and that expert's gate+up rows are read twice.
 //
 // At c=8 users the pass measures 8.75 rank slots per touched expert
-// (`~/.cache/gufo-perf/q1/REPORT.md` §2), 1.27x the union floor: 41.10 MB per
+// 1.27x the union floor: 41.10 MB per
 // layer call against 32.56 for Q4_K and 50.70 against 39.79 for Q5_K, i.e.
 // +361 MB and ~2.4 ms of a 78.8 ms pass. That is a *bytes* argument. This
 // bench asks the time question:

@@ -1382,7 +1382,9 @@ static void launch_moe_down_grouped(const void* weights,
                                     const int32_t* dst_slots) {
   // The stride this kernel writes through is `dst_slots[t] * rows`, which is
   // mul_mat_vec_q_moe's `slot * rows * experts_used + row` only for one slot
-  // per token; the dispatch's `down_view` requires exactly that.
+  // per token; the dispatch's `down_view` requires exactly that and selects
+  // this launcher only above `kMoeDownSlots`, so these repeat its conditions
+  // at the kernel's own boundary rather than relying on the caller.
   GGML_ASSERT(dst_slots != nullptr);
   GGML_ASSERT(tokens > kMoeDownSlots);
   GGML_ASSERT(rows > 0);

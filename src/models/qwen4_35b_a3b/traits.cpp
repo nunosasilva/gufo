@@ -16,6 +16,12 @@ namespace {
 // cost 1.7% per user. So the shipped rows stand until the width path changes.
 // The 5.5% and 12% this comment used to claim do not reproduce on the #1628
 // engine; see docs/internal/models/qwen4-35b-a3b/EXPERIMENTS.md.
+//
+// That live correction reaches MTP backends only. DecodeBatchImpl computes
+// batch_drafts, MtpBatchController's only input, when every request of the
+// cohort has MtpEnabled() and none of them samples, and MtpEnabled() needs an
+// MTP model (CreateSession); the two drafters are exclusive, so a DFlash2
+// cohort is priced by kDflash2Policy alone.
 constexpr qwen4exp::MtpCostTable kMtpCosts{
     .cycle =
         {
@@ -64,16 +70,28 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
 // 30.54, 32.99, 35.91 and 39.79 ms for 1..8 rows, against 17.52 ms per AR
 // token: the drafter's pass takes 1.80 ms and each further row about 2.9 ms.
 // Several sessions' passes were not measured on Qwen4: Flash-Next's, scaled
-// by the one-row ratio (the drafter's by the drafter's). Priors measured with
-// every draft verified: 12 prompts (English and Korean chat, code, math,
-// translation) x 384 tokens, thinking off, greedy (3,909 drafts), smoothed to
-// rise with the bin; bins without data interpolated. The sampled prior is
-// measured at the default sampling (temperature 1, top-k 20, top-p 0.95;
-// 2026-12-09): 12 other prompts, 512 tokens thinking on and 384 off (10,027
-// observed drafts, the kept ones and the first rejected), pooled where a
-// later bin fell below an earlier one. The former prior, measured at
-// temperature 0.7 and top-p 0.8, was 0.34 where 0.50-0.72 are kept and 0.79
-// in the last bin (91% kept), so sampled widths stayed too short. The long-run
+// by the one-row ratio (the drafter's by the drafter's). Nothing corrects
+// them at run time (see kMtpCosts), so they bind an 8-session DFlash2
+// cohort, and they are 1.25-1.48x too high: the 8-session column measured
+// 2026-12-13 (medians of three --cost-audit --depth 0 runs: twice at C8, once
+// at C0, whose C8 column agrees) is 8 rows 35.8 ms, 32 rows 79.7, 48 rows
+// 107.8, 64 rows 145.7, i.e. 35 + 1.9 per row, and the per-row slope is 1.9-2.1
+// at 1, 2, 4 and 6 sessions too, against the 52.9 + 2.30 here. Pricing with it
+// moved no throughput: -0.4% at 8 sessions, where each request took 107 rounds
+// of 2.76 drafts instead of 108 of 2.82, and unchanged at 1 and 4. A ratio
+// objective cares only about how the error grows with rows, and a draft costs
+// eight of them: a fourth pays below 1.49 ms/row, so the measured rows do not
+// widen the chain and the shipped rows stand until the pass changes.
+//
+// Priors measured with every draft verified: 12 prompts (English and Korean
+// chat, code, math, translation) x 384 tokens, thinking off, greedy (3,909
+// drafts), smoothed to rise with the bin; bins without data interpolated. The
+// sampled prior is measured at the default sampling (temperature 1, top-k 20,
+// top-p 0.95; 2026-12-09): 12 other prompts, 512 tokens thinking on and 384
+// off (10,027 observed drafts, the kept ones and the first rejected), pooled
+// where a later bin fell below an earlier one. The former prior, measured at
+// temperature 0.7 and top-p 0.8, was 0.34 where 0.50-0.72 are kept and 0.79 in
+// the last bin (91% kept), so sampled widths stayed too short. The long-run
 // rate rule replayed traces of every position's acceptance (6 prompts, greedy)
 // at 95.7 -> 96.8 tokens/s; measured, 95.5 -> 96.7 greedy and 94.4 -> 95.9
 // sampled (5 seeds).

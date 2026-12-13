@@ -266,8 +266,9 @@ one weight row once and applies it to every adjacent rank of that expert
 
 UD-Q4_K_XL, `--sessions 8 --context 200704 --kv-dtype q8_0 --speculative
 dflash2`, greedy, 384 tokens, prefix cache hit in every timed request, one
-server per cell at `platform_profile=performance`; the two pairs were taken in
-two separate sessions, so only the paired deltas are comparable:
+server per cell at `platform_profile=performance`, one session, the shipped build
+measured before and between the two arms, so the paired deltas are what to
+read:
 
 | pair | before | after | delta |
 | --- | ---: | ---: | ---: |
@@ -279,9 +280,11 @@ text in all four cells. One user and four users are unchanged (−1.3 % to
 +5.2 %, inside the spread): the reuse the grouping exploits is 1.6 slots per
 touched expert at one user and 8.75 at eight.
 
-Under `rocprofv3 --kernel-trace` the down launch drops 320.8 → 254.3 µs (Q6_K,
-−27.3 %) and 276.5 → 220.2 µs (Q5_K, −27.0 %), 477.5 ms of the 852 ms the whole
-profiled run loses. Greedy output is byte-identical (13 requests × 384 tokens,
+Under `rocprofv3 --kernel-trace` the down projection's total time drops 27.3 %
+for Q6_K (1,116.5 → 811.9 ms over 3,480 → 3,192 launches) and 27.0 % for Q5_K
+(641.6 → 468.7 ms over 2,320 → 2,128), i.e. 20.7 % and 20.4 % per launch
+(320.8 → 254.3 µs, 276.5 → 220.2 µs) with fewer launches doing the same work —
+477.5 ms of the 852 ms the whole profiled run loses. Greedy output is byte-identical (13 requests × 384 tokens,
 token for token), the operator test compares the grouped launch against the
 per-slot ones with `memcmp` at 2–640 ranks, and a mutation that feeds the first
 rank's activation to every rank of a group diverges within 27 tokens. The kernel is

@@ -2,12 +2,19 @@
 //
 // The engine launches the Q6_K output head once per `kRows = 8` input rows
 // (`executor_layers.cpp:HeadQ6K`), so a 28-row verification pass reads the
-// 446 MB matrix ceil(28/8) = 4 times: 1.93 GB of a 9.41 GB pass. The traced
+// 417.2 MB matrix ceil(28/8) = 4 times. The traced
 // per-launch cost of the same matrix across four instantiations is
-// T(t) ~ 1.62 ms + 101 us * t (`~/.cache/gufo-perf/q1/REPORT.md`), i.e. the
+// T(t) ~ 1.62 ms + 101 us * t, i.e. the
 // weight stream is already at 232 GB/s and each input row costs ~101 us of
-// q8_1 broadcast. A wider tile therefore removes whole re-reads of the matrix
-// and changes nothing else.
+// q8_1 broadcast, so the hypothesis was that a wider tile removes whole
+// re-reads of the matrix and changes nothing else.
+//
+// It does not hold: past eight columns the per-column arithmetic stops hiding
+// under the stream (0.09 ms below nine, 0.213 at 16, 0.270 at 32), so a wide tile
+// trades 3.7 ms of reads for 5.2 ms of column work and the head gets *slower*
+// per pass (7.66 -> 8.49 ms over 133 passes, measured in the engine). This
+// bench is what settled it, and it stays because the next person will have the
+// same idea.
 //
 // What is measured here, per tile `ncols_dst` and per `wave_rows`:
 //
@@ -452,7 +459,7 @@ int main(int argc, char** argv) {
     int rows, tokens, wave, cols;
   };
   const SplitCell splits[] = {
-      // 28 rows: the c=8 mean (m1/REPORT.md: 212 passes, mean 29.8).
+      // 28 rows: the measured c=8 pass width (212 passes, mean 29.8 rows).
       {28, 8, 2, 8},
       {28, 8, 2, 4},
       {28, 16, 2, 16},
