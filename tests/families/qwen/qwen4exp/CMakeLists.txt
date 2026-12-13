@@ -289,6 +289,13 @@ add_test(NAME qwen4exp.batch_oracle
   COMMAND qwen4exp_wide_verification_test --batch-oracle-only)
 set_tests_properties(qwen4exp.batch_oracle PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35" RUN_SERIAL TRUE)
+# The Q8_0 checkpoint format: `SnapshotHeader::kv_dtype`, the `SameGeometry`
+# dtype clause, `WalkSnapshot`'s row width at two capture lengths, and
+# `CopyNativeKeys`' dtype-derived row addressing, on the same synthetic model.
+add_test(NAME qwen4exp.kv_checkpoint
+  COMMAND qwen4exp_wide_verification_test --kv-checkpoint-only)
+set_tests_properties(qwen4exp.kv_checkpoint PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 # The rope phase and RMS checks compare against the scalar CPU oracle.
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)

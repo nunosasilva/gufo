@@ -410,6 +410,23 @@ struct ExecutorTestAccess {
       throw std::runtime_error("MoE graph replay changed the block output");
     RequireIdle(exec);
   }
+  // The checkpoint gate addresses a session's K cache and indexer pool
+  // itself: the row width those calls derive from the storage is the subject,
+  // and no public accessor exposes the rows.
+  static void* KCache(Session& session, std::uint32_t layer) {
+    return session.attention_[layer].k_cache;
+  }
+  static void* PooledKeys(Session& session, std::uint32_t layer) {
+    return session.attention_[layer].block_k;
+  }
+  static const qwen::vision::DeviceRope* LayerRope(Session& session,
+                                                   std::uint32_t layer) {
+    return session.attention_[layer].rope;
+  }
+  static std::uint32_t Blocks(const Session& session) {
+    return session.blocks_;
+  }
+  static hipStream_t Stream(const Executor& exec) { return exec.stream_; }
 };
 
 }  // namespace gufo::models::qwen4exp::rocm
@@ -654,13 +671,15 @@ void DecodeGraphChecks(const Executor& exec) {
 }
 
 /// The Q8_0 checkpoint path. `WalkSnapshot` sizes each plane from the
-/// payload's own storage, `CopyNativeKeys` derives its row width from the same
-/// enum, and the header's `kv_dtype` plus the layout version keep the two
-/// storages apart -- none of which any CPU test can reach, and a wrong row
-/// width mis-sizes every checkpoint silently. The subject is a real q8_0
-/// executor: its payload must be exactly `2 * attention layers * position *
+/// payload's own storage, and the header's `kv_dtype` keeps the two storages
+/// apart -- none of which any CPU test can reach, and a wrong row width
+/// mis-sizes every checkpoint silently. The subject is a real q8_0 executor:
+/// its payload must be exactly `2 * attention layers * position *
 /// (1024 - 544)` bytes smaller than the f16 one, must carry the storage tag,
-/// must restore byte for byte, and must never load across storages.
+/// must restore byte for byte, and must never load across storages. Restoring
+/// uploads the payload at the offsets `WalkSnapshot` returns, so this does not
+/// reach `CopyNativeKeys`; `KvCheckpointChecks` pins that call, and the same
+/// properties at two capture lengths.
 void KvSnapshotChecks(const Executor& f16_source,
                       const rocm::DeviceModel& model, qfn::NgramTable* ngram) {
   const auto& c = f16_source.config();
@@ -779,6 +798,393 @@ void KvSnapshotChecks(const Executor& f16_source,
             << " B (" << kv_delta
             << " B of K/V rows), tag 1, round trip "
                "byte-identical, cross-storage refused\n";
+}
+
+// SnapshotHeader (executor_passes.cpp): `kv_dtype` fills the padding that ends
+// at 100, `payload_bytes` follows at 104 (the static_assert pins it) and the
+// header ends at 112, so a payload written before the tag existed is the same
+// size and reads back as f16.
+constexpr std::size_t kSnapshotTagOffset = 100;
+constexpr std::size_t kSnapshotBytesOffset = 104;
+constexpr std::size_t kSnapshotHeaderBytes = 112;
+/// Trunk K rows the native-key copy covers, and the factor it adopts: 72 rows
+/// pool indexer blocks (they start past `indexer_top_k`) and put
+/// `first * row_bytes` past the end of a 544-byte-row cache if an f16 width is
+/// used for it.
+constexpr std::uint32_t kNativeKeyRows = 72;
+constexpr float kNativeKeyFactor = 2.0F;
+
+/// The Q8_0 checkpoint **format**, as the four sites that touch it define it:
+/// `SnapshotHeader::kv_dtype` with `StoredKvDtype` and the `SameGeometry`
+/// clause that reads it, `WalkSnapshot`'s per-region row width, and
+/// `CopyNativeKeys`' dtype-derived row addressing. `StoredKvDtype` maps a
+/// header written before the tag existed (four zero padding bytes) to f16, so
+/// the two storages' payloads must differ by exactly `position * 480` bytes
+/// per K/V plane at every capture length: a wrong row width sizes every Q8
+/// checkpoint wrong, which corrupts a stored conversation rather than one
+/// pass. The subject is a q8_0 executor beside an f16 one on the same
+/// synthetic model -- no GGUF, no model file, and two capture lengths so a
+/// fixed constant cannot pass and so the long one's pooled indexer blocks are
+/// walked (asserted, not assumed).
+///
+/// `CopyNativeKeys` is the continuation's read of a session's own rows; it
+/// launches a kernel only for a session whose factor is not 1, so this adopts
+/// a YaRN factor first (the restore path's `AdoptYarnFactor`).
+void KvCheckpointChecks(const rocm::DeviceModel& model,
+                        qfn::NgramTable* ngram) {
+  using Access = rocm::ExecutorTestAccess;
+  const auto& c = model.config();
+  std::string error;
+  const auto make = [&](qfn::KvDtype dtype) {
+    auto exec = Executor::Create(
+        model, ngram,
+        {.ops = &qfn::rocm::testing::OpsForHidden(c.hidden_size),
+         // Not the sibling's 128: the long capture is one 513-token
+         // `Forward`, and Forward rejects a batch larger than `max_batch`
+         // rather than chunking it. Nothing here batches otherwise.
+         .max_batch = 1024U,
+         .max_logit_rows = 8,
+         .max_speculative = 8,
+         .kv_dtype = dtype},
+        &error);
+    if (!exec)
+      Throw("kv checkpoint executor", error);
+    return exec;
+  };
+  const auto session_of = [&](Executor& exec, std::uint32_t context) {
+    auto session = exec.CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                      context, &error);
+    if (!session)
+      Throw("kv checkpoint session", error);
+    return session;
+  };
+  const auto prefill = [&](Executor& exec, Session& session,
+                           std::uint32_t positions) {
+    std::vector<std::int32_t> prompt(positions);
+    for (std::uint32_t t = 0; t < positions; ++t)
+      prompt[t] =
+          static_cast<std::int32_t>((t * 7919U + 11U) % (c.vocab_size - 2));
+    std::vector<float> logits(c.vocab_size);
+    if (!exec.Forward(session, prompt, 1, logits.data(),
+                      Executor::ForwardMode::kPrefill, &error))
+      Throw("kv checkpoint prefill", error);
+    if (session.position() != positions)
+      Throw("kv checkpoint prefill", "the position did not advance");
+  };
+  const auto payload_of = [&](Executor& exec, Session& session) {
+    std::vector<std::uint8_t> payload(exec.SnapshotBytes(session, 0));
+    if (!exec.SaveSnapshot(session, 0, payload, &error))
+      Throw("kv checkpoint save", error);
+    return payload;
+  };
+  const auto tag_of = [](std::span<const std::uint8_t> payload) {
+    std::uint32_t tag = 0;
+    std::memcpy(&tag, payload.data() + kSnapshotTagOffset, sizeof(tag));
+    return tag;
+  };
+  const auto declared_of = [](std::span<const std::uint8_t> payload) {
+    std::uint64_t bytes = 0;
+    std::memcpy(&bytes, payload.data() + kSnapshotBytesOffset, sizeof(bytes));
+    return bytes;
+  };
+  const auto differs = [](std::span<const std::uint8_t> expected,
+                          std::span<const std::uint8_t> actual,
+                          std::size_t skip) {
+    if (expected.size() != actual.size())
+      return std::string{"different lengths "} +
+             std::to_string(expected.size()) + " and " +
+             std::to_string(actual.size());
+    for (std::size_t i = skip; i < expected.size(); ++i) {
+      if (expected[i] == actual[i])
+        continue;
+      return "byte " + std::to_string(i) + " is " + std::to_string(actual[i]) +
+             ", not " + std::to_string(expected[i]);
+    }
+    return std::string{};
+  };
+
+  const std::uint32_t planes = 2U * (c.num_layers / c.full_attention_interval);
+  const std::uint64_t f16_row =
+      qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kF16);
+  const std::uint64_t q8_row =
+      qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kQ8_0);
+  if (f16_row != 1024 || q8_row != 544)
+    throw std::runtime_error("a 512-value K/V row is not 1,024 B and 544 B");
+
+  for (const std::uint32_t positions : {5U, 513U}) {
+    // The two lengths must differ structurally, not only in length: the short
+    // one pools nothing (5 < indexer_top_k) and the long one completes 128
+    // indexer blocks (513 / compress_ratio), which is what puts regions in its
+    // walk that the short capture does not have. The two counts are literals
+    // on purpose: derived from `indexer_top_k`, a fixture change that raised
+    // the budget past 513 would make the long capture structurally identical
+    // to the short one and still pass. (payload_of sizes the buffer with
+    // SnapshotBytes and SaveSnapshot rejects a mismatched buffer, so the two
+    // cannot disagree there.)
+    auto q8 = make(qfn::KvDtype::kQ8_0);
+    auto f16 = make(qfn::KvDtype::kF16);
+    auto q8_session = session_of(*q8, positions + 8);
+    auto f16_session = session_of(*f16, positions + 8);
+    prefill(*q8, *q8_session, positions);
+    prefill(*f16, *f16_session, positions);
+    const std::uint32_t want_blocks = positions == 513U ? 128U : 0U;
+    const std::uint32_t q8_blocks = Access::Blocks(*q8_session);
+    const std::uint32_t f16_blocks = Access::Blocks(*f16_session);
+    if (q8_blocks != want_blocks || f16_blocks != want_blocks)
+      Throw("kv checkpoint shapes",
+            "at " + std::to_string(positions) + " positions (indexer_top_k " +
+                std::to_string(c.indexer_top_k) + ") the sessions pool " +
+                std::to_string(q8_blocks) + " q8_0 and " +
+                std::to_string(f16_blocks) + " f16 indexer blocks, not " +
+                std::to_string(want_blocks));
+    const auto q8_payload = payload_of(*q8, *q8_session);
+    const auto f16_payload = payload_of(*f16, *f16_session);
+    const auto q8_bytes = q8->SnapshotBytes(*q8_session, 0);
+    const auto f16_bytes = f16->SnapshotBytes(*f16_session, 0);
+    // The only difference between the two payloads is the storage of the
+    // K/V rows: WalkSnapshot must size each plane at the payload's own row
+    // width, so the gap is planes * position * 480.
+    const std::uint64_t walked =
+        std::uint64_t{planes} * positions * (f16_row - q8_row);
+    if (f16_bytes <= q8_bytes || f16_bytes - q8_bytes != walked)
+      Throw("kv checkpoint walk",
+            "at " + std::to_string(positions) + " positions f16 is " +
+                std::to_string(f16_bytes) + " B and q8_0 " +
+                std::to_string(q8_bytes) + " B: " + std::to_string(walked) +
+                " B of K/V rows expected");
+    if (tag_of(q8_payload) != static_cast<std::uint32_t>(qfn::KvDtype::kQ8_0))
+      Throw("kv checkpoint tag", "a q8_0 payload must name Q8_0, not " +
+                                     std::to_string(tag_of(q8_payload)));
+    if (tag_of(f16_payload) != static_cast<std::uint32_t>(qfn::KvDtype::kF16))
+      Throw("kv checkpoint tag", "an f16 payload must name f16, not " +
+                                     std::to_string(tag_of(f16_payload)));
+    if (declared_of(q8_payload) != q8_bytes ||
+        declared_of(f16_payload) != f16_bytes)
+      Throw("kv checkpoint size field",
+            "the header's payload_bytes does not agree with the walk");
+
+    // Each storage's capture restores into a fresh session of the same
+    // storage byte for byte -- the whole payload, header included.
+    for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kF16}) {
+      const auto& saved =
+          dtype == qfn::KvDtype::kQ8_0 ? q8_payload : f16_payload;
+      auto target = make(dtype);
+      auto restored = session_of(*target, positions + 8);
+      Executor::SnapshotInfo info;
+      if (!target->RestoreSnapshot(*restored, saved, &info, &error))
+        Throw("kv checkpoint restore", error);
+      if (info.position != positions)
+        Throw("kv checkpoint restore",
+              "restored position " + std::to_string(info.position));
+      const auto again = payload_of(*target, *restored);
+      const auto difference = differs(saved, again, 0);
+      if (!difference.empty())
+        Throw(std::string{"kv checkpoint round trip ("} +
+                  std::string{qfn::KvDtypeName(dtype)} + ", " +
+                  std::to_string(positions) + " positions)",
+              "the restored payload differs: " + difference);
+    }
+
+    // A payload written before `kv_dtype` existed carries zeros in that
+    // padding, and a payload with any other unknown tag must be read the same
+    // way: production maps everything that is not Q8_0 to f16, which is the
+    // only storage such a payload can hold. `0xdeadbeef` is the case with
+    // content (a zero tag is what the f16 round trip above already restored)
+    // and it also pins that the tag is normalised on the way back out.
+    // If that leniency is ever tightened to reject unknown tags, this is the
+    // assertion to change.
+    {
+      constexpr std::uint32_t kUnknownTag = 0xdeadbeefU;
+      auto payload = f16_payload;
+      std::memcpy(payload.data() + kSnapshotTagOffset, &kUnknownTag,
+                  sizeof(kUnknownTag));
+      auto target = make(qfn::KvDtype::kF16);
+      auto restored = session_of(*target, positions + 8);
+      Executor::SnapshotInfo info;
+      if (!target->RestoreSnapshot(*restored, payload, &info, &error))
+        Throw("kv checkpoint legacy payload (tag 0xdeadbeef)",
+              "an f16 payload must load as f16: " + error);
+      const auto again = payload_of(*target, *restored);
+      // It loaded *as* f16 and must round-trip *as* f16.
+      if (tag_of(again) != static_cast<std::uint32_t>(qfn::KvDtype::kF16))
+        Throw("kv checkpoint legacy payload (tag 0xdeadbeef)",
+              "re-saved with tag " + std::to_string(tag_of(again)));
+      const auto difference = differs(payload, again, kSnapshotHeaderBytes);
+      if (!difference.empty())
+        Throw("kv checkpoint legacy payload",
+              "the restored body differs: " + difference);
+    }
+
+    // Cross-storage restore is refused by the geometry clause, before any
+    // copy: `WalkSnapshot` sizes the walk from the *payload's* own tag, so the
+    // payload-size check agrees with a header of the other storage and the
+    // dtype clause is what keeps a 544-byte payload out of a 1,024-byte arena
+    // (and a 1,024-byte payload out of a 544-byte one).
+    const auto refuses = [&](Executor& exec,
+                             const std::vector<std::uint8_t>& payload,
+                             const char* reason, const std::string& what,
+                             const std::vector<std::uint8_t>& own) {
+      auto session = session_of(exec, positions + 8);
+      Executor::SnapshotInfo info;
+      std::string refusal;
+      if (exec.RestoreSnapshot(*session, payload, &info, &refusal))
+        Throw("kv checkpoint refusal", what + " was accepted");
+      if (refusal.find(reason) == std::string::npos)
+        Throw("kv checkpoint refusal",
+              what + " was refused for the wrong reason: " + refusal);
+      if (session->position() != 0 || info.position != 0)
+        Throw("kv checkpoint refusal", what + " wrote rows first");
+      // The refusal must leave the session usable for its own storage, in the
+      // strongest sense available: it restores its own payload and saves
+      // exactly those bytes back.
+      if (!exec.RestoreSnapshot(*session, own, &info, &error))
+        Throw("kv checkpoint refusal",
+              what + " left the session unusable: " + error);
+      const auto again = payload_of(exec, *session);
+      const auto difference = differs(own, again, 0);
+      if (!difference.empty())
+        Throw("kv checkpoint refusal",
+              what +
+                  " left the session changed: its own payload saved back "
+                  "differs: " +
+                  difference);
+    };
+    refuses(*q8, f16_payload, "another model geometry",
+            "an f16 payload in a q8_0 executor", q8_payload);
+    refuses(*f16, q8_payload, "another model geometry",
+            "a q8_0 payload in an f16 executor", f16_payload);
+    {
+      // The opposite mistake: a q8_0 payload whose tag was lost claims f16
+      // rows. The size check must catch it rather than read 1,024-byte rows
+      // out of 544-byte ones.
+      auto payload = q8_payload;
+      const std::uint32_t f16_tag = 0;
+      std::memcpy(payload.data() + kSnapshotTagOffset, &f16_tag,
+                  sizeof(f16_tag));
+      refuses(*f16, payload, "does not match its header",
+              "a q8_0 payload tagged f16", f16_payload);
+    }
+    std::cout << "checkpoint " << positions << " positions: " << q8_bytes
+              << " B q8_0 vs " << f16_bytes << " B f16, " << walked
+              << " B of K/V rows walked at " << (f16_row - q8_row)
+              << " B less per plane, tags 1/0, round trip byte-identical, "
+                 "unknown tag read as f16, cross-storage refused\n";
+  }
+
+  // `CopyNativeKeys` addresses the source row as `first * row_bytes` with the
+  // storage it is told to read, and writes `count` rows at the same width.
+  // Copying rows `[first, rows)` must therefore reproduce those rows of a
+  // whole-cache copy, for both storages and for the f16 indexer pools: a row
+  // width taken from the wrong storage reads another row (or past the cache)
+  // and cannot.
+  for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kF16}) {
+    const std::size_t width = qfn::KvRowBytes(c.AttentionKvDim(), dtype);
+    const std::size_t pool_width =
+        qfn::KvRowBytes(c.indexer_head_dim, qfn::KvDtype::kF16);
+    if (width != (dtype == qfn::KvDtype::kQ8_0 ? 544U : 1024U) ||
+        pool_width != 256)
+      throw std::runtime_error("a K/V row width is not 544 or 1,024 B");
+    auto exec = make(dtype);
+    auto session = session_of(*exec, kNativeKeyRows + 8);
+    prefill(*exec, *session, kNativeKeyRows);
+    const std::uint32_t layer = c.full_attention_interval - 1;
+    auto* cache = Access::KCache(*session, layer);
+    auto* pooled_keys = Access::PooledKeys(*session, layer);
+    const auto* rope = Access::LayerRope(*session, layer);
+    // A text-only session carries no vision rope; the re-rotation kernel takes
+    // a null one, and the continuation read passes whatever the session has.
+    if (cache == nullptr)
+      Throw("kv native keys", "the fixture has no trunk K cache");
+    // A factor-1 session has no rotation to undo, and the copy returns without
+    // launching. Adopting one is what a restored extended-context session does
+    // (AdoptYarnFactor) and what makes this call do the work the continuation
+    // read does.
+    if (!exec->SetYarnFactor(*session, kNativeKeyFactor, &error))
+      Throw("kv native keys", error);
+    if (exec->YarnFactor(*session) == 1.0F)
+      Throw("kv native keys", "the fixture did not adopt a YaRN factor");
+    const auto copy = [&](const void* source, bool pooled, qfn::KvDtype storage,
+                          std::size_t row, std::uint32_t first,
+                          std::uint32_t count) {
+      std::vector<std::uint8_t> host(std::size_t{count + 1} * row, 0xcd);
+      void* device = nullptr;
+      if (hipMalloc(&device, host.size()) != hipSuccess)
+        throw std::runtime_error("native key staging allocation failed");
+      const bool staged =
+          hipMemset(device, 0xcd, host.size()) == hipSuccess &&
+          hipStreamSynchronize(Access::Stream(*exec)) == hipSuccess;
+      if (!staged) {
+        (void)hipFree(device);
+        throw std::runtime_error("native key staging poison failed");
+      }
+      exec->CopyNativeKeys(*session, source, first, count, pooled, rope, device,
+                           Access::Stream(*exec), storage, false);
+      // A launch that failed leaves the poison intact and no error on the
+      // stream, so the sync below would read as "the copy ran and changed
+      // nothing". hipGetLastError clears the state; production checks it the
+      // same way (continuation_adapter).
+      const hipError_t launched = hipGetLastError();
+      if (launched != hipSuccess) {
+        (void)hipFree(device);
+        throw std::runtime_error(std::string{"the native key copy launch "
+                                             "failed: "} +
+                                 hipGetErrorString(launched));
+      }
+      const bool copied =
+          hipStreamSynchronize(Access::Stream(*exec)) == hipSuccess &&
+          hipMemcpy(host.data(), device, host.size(), hipMemcpyDeviceToHost) ==
+              hipSuccess;
+      (void)hipFree(device);
+      if (!copied)
+        throw std::runtime_error("native key download failed");
+      return host;
+    };
+    const auto reproduces = [&](const char* what, const void* source,
+                                bool pooled, qfn::KvDtype storage,
+                                std::size_t row, std::uint32_t rows) {
+      const auto whole = copy(source, pooled, storage, row, 0, rows);
+      // The re-rotation must have done work: the copy of a re-rotated cache is
+      // not the cache itself, so a kernel that silently returned would fail
+      // here rather than pass every range comparison.
+      std::vector<std::uint8_t> raw(std::size_t{rows} * row);
+      if (hipMemcpy(raw.data(), source, raw.size(), hipMemcpyDeviceToHost) !=
+          hipSuccess)
+        throw std::runtime_error("native key cache download failed");
+      if (std::memcmp(raw.data(), whole.data(), raw.size()) == 0)
+        Throw("kv native keys",
+              std::string{what} +
+                  ": the copy reproduced the cache as it was, "
+                  "so no re-rotation ran");
+      for (const std::uint32_t first : {1U, rows - 1}) {
+        const std::uint32_t count = rows - first;
+        const std::size_t bytes = std::size_t{count} * row;
+        const auto part = copy(source, pooled, storage, row, first, count);
+        if (std::memcmp(part.data(), whole.data() + std::size_t{first} * row,
+                        bytes) != 0)
+          Throw("kv native keys",
+                std::string{what} + ": rows from " + std::to_string(first) +
+                    " differ from the same rows of a whole-cache copy");
+        if (!std::all_of(part.begin() + static_cast<std::ptrdiff_t>(bytes),
+                         part.end(), [](auto b) { return b == 0xcdU; }))
+          Throw("kv native keys",
+                std::string{what} + ": the copy wrote past its rows");
+      }
+      std::cout << "CopyNativeKeys " << what << " " << qfn::KvDtypeName(storage)
+                << " row=" << row << " rows=" << rows
+                << ": a later range reproduces its rows\n";
+    };
+    reproduces("trunk", cache, false, dtype, width, session->position());
+    const std::uint32_t blocks = Access::Blocks(*session);
+    // 72 rows are past `indexer_top_k` and complete 18 four-row blocks, so the
+    // pooled shape is the fixture's, not a condition: skipping it silently
+    // would drop a third of the copy coverage.
+    if (pooled_keys == nullptr || blocks < 2)
+      Throw("kv native keys", "the fixture did not pool indexer blocks: " +
+                                  std::to_string(blocks) + " blocks" +
+                                  (pooled_keys == nullptr ? ", no pool" : ""));
+    reproduces("indexer pool", pooled_keys, true, qfn::KvDtype::kF16,
+               pool_width, blocks);
+  }
 }
 
 /// A wide copy verification (ForwardWide) must give every row the logits of
@@ -1379,7 +1785,10 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--invalid-router-only";
   const bool batch_only =
       argc == 2 && std::string_view(argv[1]) == "--batch-oracle-only";
-  const bool focused = graph_only || router_only || batch_only;
+  const bool checkpoint_only =
+      argc == 2 && std::string_view(argv[1]) == "--kv-checkpoint-only";
+  const bool focused =
+      graph_only || router_only || batch_only || checkpoint_only;
   if (argc != 1 && !focused)
     return 2;
   try {
@@ -1388,6 +1797,12 @@ int main(int argc, char** argv) {
       config.vocab_size = 256;
       config.ple_eos_token = 255;
       config.indexer_top_k = 64;
+    }
+    if (checkpoint_only) {
+      // Dynamic YaRN, so `CopyNativeKeys` has a rotation to undo: it adopts
+      // this factor the way a restored extended-context session does.
+      config.rope_scaling = {.factor = kNativeKeyFactor,
+                             .original_context = config.context_length};
     }
     auto model = rocm::DeviceModelTestAccess::Build(config);
     std::string error;
@@ -1418,6 +1833,12 @@ int main(int argc, char** argv) {
     gufo::platform::CloseFile(file);
     if (!ngram)
       Throw("n-gram table", error);
+    // The checkpoint gate builds its own executors per storage.
+    if (checkpoint_only) {
+      KvCheckpointChecks(*model, ngram.get());
+      std::cout << "the Q8_0 checkpoint format matches the arena's storage\n";
+      return 0;
+    }
     // A whole 2,030-token prompt in one pass needs the wide scratch. The
     // focused graph regression needs only short prompts around a small budget.
     auto exec = Executor::Create(
