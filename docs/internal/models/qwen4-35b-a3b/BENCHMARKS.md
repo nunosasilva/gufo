@@ -293,3 +293,53 @@ reachable only for this model: the by-expert down view accepts an expert width o
 so Flash-Next's 640-wide down projections can never be either format — the
 launcher asserts it anyway. Qwen4's 40 trunk layers mix 24 `Q6_K` and the rest
 `Q5_K` down weights, and every one of them is covered by the goldens above.
+
+## Drafter choice at concurrency (December 13, 2026)
+
+AR (no drafter), the model's own MTP head and DFlash2 on one harness, one build
+and one session — `--sessions 8 --context 200704 --kv-dtype q8_0`, greedy, 384
+tokens, every timed request a prefix-cache hit (`prompt_n=0`), two passes per
+mode with the 8-user DFlash2 cell anchored at the start, middle and end of the
+sweep (+1.6 % drift). The 384 generated tokens are byte-identical in all three
+modes at every concurrency, so this is schedule, not output.
+
+| users | AR | MTP | vs AR | DFlash2 | vs AR |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 60.7 | 132.1 | +118 % | 131.7 | +117 % |
+| 2 | 96.2 | 167.9 | +75 % | 202.4 | +111 % |
+| 4 | 157.1 | 237.7 | +51 % | 262.2 | +67 % |
+| 8 | **217.9** | **317.4** | **+46 %** | **298.1** | **+37 %** |
+
+Aggregate wall tokens/s; the c=8 cells repeat to 1.2 % (MTP) and 0.1 %
+(DFlash2), and the c=8 comparison uses each mode's third-or-later cell.
+
+Two results the older three-harness tables could not show. **Speculation does
+not stop paying at concurrency on this engine**: eight saturated slots are still
+1.46x (MTP) and 1.37x (DFlash2) AR, and there is no crossover between one and
+eight. **At eight slots MTP is ahead of DFlash2** — 317.4 against 298.1, +6.5 %,
+outside both cells' spreads — while DFlash2 leads at two and four users by 21 %
+(202.4 against 167.9) and 10 % (262.2 against 237.7) and the two are level at one
+(131.7 against 132.1). A single default still serves the common one-to-four-user
+regime, so DFlash2 stays the shipped default; the 8-slot ordering is worth
+knowing rather than acting on, and it is not large: under `rocprofv3` the same
+two cells read 312.7 and 307.1 tok/s, a 1.8 % gap, because tracing moves the
+DFlash2 cell by +3.0 % and the MTP one not at all. The cause of the ranking is
+therefore not established here — earlier attempts to explain a wall-time gap at
+this scale from kernel time have been wrong twice on this branch.
+
+A deep prefix favours speculation slightly more, not less: with a 56,274-token
+cached prefix and 8 users, AR gives 190.1 and DFlash2 276.4 tok/s (+45 % against
++37 % shallow); depth costs AR 13 % and DFlash2 7 % (the latter inside DFlash2's
+6.3 % deep spread), and DFlash2's tokens per step are flat with depth
+(3.648 → 3.62). Those cells run with `--cache-ram-bytes` at 12 GiB rather than
+2 GiB, because eight 56 k captures do not fit the smaller budget, and their
+prefix is 226,820 characters taken from `docs/internal/` rather than the
+harness's fixed question.
+
+**A measurement caveat worth carrying forward:** the first cell of a fresh
+server process reads higher than the same cell run after the shorter
+concurrencies — DFlash2 312.6/312.1/317.6 as a first cell against 298.0/298.2 as a
+fourth or later, MTP 323.2 against 315.5, AR 221.2 against 217.4. Always compare
+like-for-like positions in the pass, or the ordering looks like a mode
+difference. The 8-user DFlash2 cells are the fifth of their pass (they share a
+server with the three anchors), not the fourth.
