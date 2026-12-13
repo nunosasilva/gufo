@@ -343,3 +343,59 @@ fourth or later, MTP 323.2 against 315.5, AR 221.2 against 217.4. Always compare
 like-for-like positions in the pass, or the ordering looks like a mode
 difference. The 8-user DFlash2 cells are the fifth of their pass (they share a
 server with the three anchors), not the fourth.
+
+## Real-world depth, AR vs MTP vs DFlash2 (December 13, 2026)
+
+A coding agent's system prompt plus a few source files is ~32 K tokens before
+the user types anything, so this sweep uses this repository's own sources as the
+prefix — 63,998, 127,997 and 180,000 tokens from `batch.cpp`,
+`executor_layers.cpp`, `executor_passes.cpp`, `dflash2*.hpp`, `mmvq.hip.cpp`,
+`vecdotq.hpp` and two internal docs, measured with `/tokenize` — followed by two
+questions whose answers are in those files ("which kernel reads a touched
+expert's weights once per wave…", "how does the engine choose between the vector
+and the matrix path for routed experts…"). Greedy, 256 tokens, `--sessions 8
+--context 200704 --kv-dtype q8_0`, every timed request a cache hit
+(`prompt_n=0`, `cached_tokens = prompt_tokens`, TTFT 31–331 ms against 21–62 s
+cold). Answers are identical in all three modes for every question and depth.
+
+| depth | c | AR | MTP | DFlash2 |
+| --- | --: | ---: | ---: | ---: |
+| 64 k | 1 | 57.0 | **101.8** | 82.5 |
+| 64 k | 4 | 139.1 | **204.0** | 169.4 |
+| 64 k | 8 | 186.9 | **248.1** | 206.4 |
+| 128 k | 1 | 55.8 | **115.5** | 90.6 |
+| 128 k | 4 | 128.8 | **194.4** | 144.2 |
+| 128 k | 8 | 177.1 | **194.6** † | 152.7 † |
+| 180 k | 1 | 52.3 | **105.4** | 80.2 |
+| 180 k | 4 | 101.1 | **177.8** | 155.7 |
+
+Aggregate wall tokens/s. **MTP leads DFlash2 at every depth and concurrency
+measured**, by 14–35 %, and DFlash2 leads AR by 10–54 %. The shallow sweep's
+DFlash2 advantage at one to four users does not survive prose answers: on these
+questions DFlash2 yields 2.5–2.7 tokens per step against MTP's 3.1–3.5, and the
+gap is already there at 64 k, so the content matters at least as much as the
+depth. That matches the shipped table's summary rows, where MTP leads on
+summaries at depth.
+
+† **The 128 k, 8-user cells are 6 + 2, by configuration.** This box's GTT is
+deliberately overcommitted, so the server admits six full-context residents:
+`sessions_share_state` reports `full_context_sessions=6` with
+`shared_state_bytes` 11.68 GB, a 128 k request is charged 1.578 GiB, the pool
+holds 6.89, two requests wait 5.8–7.7 s in `state_wait` and the cohort then runs
+as `{6:7, 2:1}` (MTP) or `{6:6, 3:2}` (DFlash2) — a clock/wall ratio of 2.00
+against 1.04–1.07 at 64 k. That is the production behaviour, not a measurement
+fault, and it is why eight users at 128 k report the four-user aggregate.
+
+The capacity figure behind it, for the day the GTT grows: the pool needs
+8 × 1.578 = 12.63 GiB, and at `--context 200704` the box has 16.2–17.7 GiB of
+admission headroom against the 20.83 GiB required, i.e. **+3.1 to 4.6 GiB
+short**. `--cache-ram-bytes` does not move it (12 GiB and 4 GiB give a
+byte-identical admission line — the checkpoint cache is host pages created after
+the claim). With `--context 131072`, where all eight do fit, the same cells gain
+**+30.9 % for MTP** (184.5/183.5 → 235.2/246.4 aggregate, interleaved) and
++14.1 % for DFlash2, per-user rates *fall* (46.3 → 32.0) and the waiters' TTFT
+drops from 6.5–7.6 s to 0.39–0.49 s. That is what the missing 3–5 GiB buys.
+
+Cold prefill, from zero, mode-independent: 21.25 s / **3,016 tok/s** at 64 k,
+43.68 s / 2,932 at 128 k, 62.46 s / 2,884 at 180 k — 4 % slower across 2.8x the
+depth. Tokens per step are flat with depth for both drafters.
