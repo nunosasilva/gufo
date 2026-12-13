@@ -1349,6 +1349,60 @@ struct Q5MoeFragment {
   }
 };
 
+// One lane's Q6_K weights for routed kernels that take several inputs per
+// block: vec_dot_q6_K_q8_1's decode, hoisted so a touched expert's block is
+// decoded once for every slot that uses it.
+struct Q6MoeFragment {
+  int vl;
+  int vh;
+  const int8_t* scales;
+  float d;
+  int bq8_offset;
+
+  __device__ __forceinline__ Q6MoeFragment(const void* weights, int block,
+                                           int iqs) {
+    const auto* w = static_cast<const block_q6_K*>(weights) + block;
+    bq8_offset = 2 * QR6_K * (iqs / (QI6_K / 2)) +
+                 (iqs % (QI6_K / 2)) / (QI6_K / 4);
+    const int scale_offset = (QI6_K / 4) * (iqs / (QI6_K / 2)) +
+                             (iqs % (QI6_K / 2)) / (QI6_K / 8);
+    const int vh_shift = 2 * ((iqs % (QI6_K / 2)) / (QI6_K / 4));
+    vl = get_int_b2(w->ql, iqs);
+    vh = get_int_b2(w->qh, (QI6_K / 4) * (iqs / (QI6_K / 2)) +
+                                iqs % (QI6_K / 4)) >>
+         vh_shift;
+    scales = w->scales + scale_offset;
+    d = w->d;
+  }
+
+  // sum + vec_dot_q6_K_q8_1(...) as `mul_mat_vec_q_moe` accumulates it, with
+  // the final `sum + d * sumf` written out as one FMA. The contraction
+  // otherwise depends on the surrounding code (Q4MoeFragment makes the same
+  // point), so every slot of a wave rounds a row alike whatever the compiler
+  // chooses there.
+  __device__ __forceinline__ float Accumulate(float sum,
+                                              const block_q8_1* bq8_1,
+                                              int iqs) const {
+    int u[QR6_K];
+    float d8[QR6_K];
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+      u[i] = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1);
+      d8[i] = __low2float(bq8_1[bq8_offset + 2 * i].ds);
+    }
+    float sumf = 0.0f;
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+      const int sc = scales[4 * i];
+      const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
+      const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
+      const int vi = __vsubss4((vil | vih), 0x20202020);
+      sumf += d8[i] * (ggml_hip_dp4a(vi, u[i], 0) * sc);
+    }
+    return __builtin_fmaf(d, sumf, sum);
+  }
+};
+
 struct Q4MoeFragment {
   int v[2];
   uint16_t aux[2];

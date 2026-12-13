@@ -1299,6 +1299,102 @@ static void launch_moe(const void* weights, const block_q8_1* input,
           nullptr, dst_slots);
 }
 
+// The down projection of expert-ordered slot rows: one wave decodes a touched
+// expert's weight row once and applies it to every rank of that expert in its
+// window, where mul_mat_vec_q_moe reads and decodes it once per slot. A row
+// keeps that kernel's lane-to-k-quant mapping, its d8 * dp4a * scale order and
+// its 32-lane reduction, and sums over kbx in the same order, so which ranks
+// share a wave cannot change a single output's accumulation. The ranks of one
+// expert arrive adjacent (quantize_q8_1_by_expert), which is what makes the
+// reuse possible; the loop itself does not rely on it, because each run only
+// ever covers slots of one expert, so an unsorted caller stays correct and
+// merely stops sharing.
+constexpr int kMoeDownSlots = 8;    // ranks of one expert per wave window
+constexpr int kMoeDownRowWaves = 4;  // weight rows in flight per block
+
+template<ggml_type type>
+__launch_bounds__(32 * kMoeDownRowWaves, 1) static __global__
+    void mul_mat_vec_moe_down_grouped(const void* __restrict__ weights,
+                                      const block_q8_1* __restrict__ input,
+                                      const int32_t* __restrict__ ids,
+                                      const int32_t* __restrict__ dst_slots,
+                                      float* __restrict__ output,
+                                      const uint32_t ncols_x,
+                                      const uint32_t nrows_x,
+                                      const uint32_t ncols_dst,
+                                      const uint32_t stride_col_y) {
+  constexpr int qk = ggml_hip_type_traits<type>::qk;
+  constexpr int qi = ggml_hip_type_traits<type>::qi;
+  constexpr int vdr = get_vdr_mmvq(type);
+  constexpr int blocks_per_iter = vdr * 32 / qi;
+  const int lane = threadIdx.x;
+  const int row = blockIdx.x * kMoeDownRowWaves + threadIdx.y;
+  const int first = blockIdx.y * kMoeDownSlots;
+  if (row >= static_cast<int>(nrows_x) ||
+      first >= static_cast<int>(ncols_dst))
+    return;
+  const int last = min(first + kMoeDownSlots, static_cast<int>(ncols_dst)) - 1;
+  const int blocks_per_row = ncols_x / qk;
+  const int kqs = vdr * (lane % (qi / vdr));
+  float sum[kMoeDownSlots] = {};
+  for (int s = first; s <= last;) {
+    const int32_t expert = ids[s];
+    int end = s + 1;
+    while (end <= last && ids[end] == expert)
+      ++end;
+    if (expert >= 0) {
+      const int row_offset =
+          expert * static_cast<int>(nrows_x) * blocks_per_row +
+          row * blocks_per_row;
+      for (int kbx = lane / (qi / vdr); kbx < blocks_per_row;
+           kbx += blocks_per_iter) {
+        const int kby = kbx * (qk / QK8_1);
+        if constexpr (type == GGML_TYPE_Q6_K) {
+          const Q6MoeFragment w(weights, row_offset + kbx, kqs);
+          for (int t = s; t < end; ++t)
+            sum[t - first] = w.Accumulate(
+                sum[t - first], input + t * stride_col_y + kby, kqs);
+        } else {
+          static_assert(type == GGML_TYPE_Q5_K);
+          const Q5MoeFragment w(weights, row_offset + kbx, kqs);
+          for (int t = s; t < end; ++t)
+            sum[t - first] = w.Accumulate(
+                sum[t - first], input + t * stride_col_y + kby, kqs);
+        }
+      }
+    }
+    s = end;
+  }
+  for (int t = first; t <= last; ++t) {
+    const float value = warp_reduce_sum<32>(sum[t - first]);
+    if (lane == 0)
+      output[static_cast<size_t>(dst_slots[t]) * nrows_x + row] =
+          isfinite(value) ? value : 0.0f;
+  }
+}
+
+template<ggml_type type>
+static void launch_moe_down_grouped(const void* weights,
+                                    const block_q8_1* input,
+                                    const int32_t* ids, float* output, int k,
+                                    int rows, int tokens, int input_stride,
+                                    hipStream_t stream,
+                                    const int32_t* dst_slots) {
+  // The stride this kernel writes through is `dst_slots[t] * rows`, which is
+  // mul_mat_vec_q_moe's `slot * rows * experts_used + row` only for one slot
+  // per token; the dispatch's `down_view` requires exactly that.
+  GGML_ASSERT(dst_slots != nullptr);
+  GGML_ASSERT(tokens > kMoeDownSlots);
+  GGML_ASSERT(rows > 0);
+  GGML_ASSERT(k % ggml_hip_type_traits<type>::qk == 0);
+  const dim3 grid((rows + kMoeDownRowWaves - 1) / kMoeDownRowWaves,
+                  (tokens + kMoeDownSlots - 1) / kMoeDownSlots);
+  mul_mat_vec_moe_down_grouped<type>
+      <<<grid, dim3(32, kMoeDownRowWaves), 0, stream>>>(
+          weights, input, ids, dst_slots, output, k, rows, tokens,
+          input_stride);
+}
+
 void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
                              const block_q8_1* input, const int32_t* ids, float* output,
                              int k, int rows, int tokens, int experts_used,
@@ -1348,6 +1444,16 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
                                           experts_used, input_stride, stream);
             break;
         case GGML_TYPE_Q5_K:
+          // Expert-ordered slot rows group by expert: read a touched expert's
+          // weights once for all of its ranks instead of once per slot.
+          if (down_view && dst_slots && tokens > kMoeDownSlots) {
+            GGML_ASSERT(experts_used == 1);
+            launch_moe_down_grouped<GGML_TYPE_Q5_K>(weights, input, ids, output,
+                                                    k, rows, tokens,
+                                                    input_stride, stream,
+                                                    dst_slots);
+            break;
+          }
           if (down_view) {
             launch_moe<GGML_TYPE_Q5_K, 4>(weights, input, ids, output, k, rows,
                                           tokens, experts_used, input_stride,
@@ -1359,6 +1465,14 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
             break;
         case GGML_TYPE_Q6_K:
           // The model file's Q6_K down projections (Qwen4-35B-A3B).
+          if (down_view && dst_slots && tokens > kMoeDownSlots) {
+            GGML_ASSERT(experts_used == 1);
+            launch_moe_down_grouped<GGML_TYPE_Q6_K>(weights, input, ids, output,
+                                                    k, rows, tokens,
+                                                    input_stride, stream,
+                                                    dst_slots);
+            break;
+          }
           if (down_view) {
             launch_moe<GGML_TYPE_Q6_K, 4>(weights, input, ids, output, k, rows,
                                           tokens, experts_used, input_stride,

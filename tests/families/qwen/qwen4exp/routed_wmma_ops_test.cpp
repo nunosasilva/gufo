@@ -916,6 +916,167 @@ void CheckVectorGrouping(bool down = false) {
   CheckHip(hipFree(di), "grouping IDs free");
 }
 
+/// The grouped down view: expert-ordered slot rows at Qwen4-35B-A3B's
+/// 2048 x 512 down projection, compared with the per-slot launches bit for
+/// bit. Q5_K and Q6_K blocks are 256 wide, so this view cannot use the 640
+/// columns above: it runs at cols = expert_ff = 512, where the kernel's eight
+/// adjacent ranks (mul_mat_vec_moe_down_grouped) share one touched expert's
+/// weight block and each rank keeps its own activation row. The fixture has
+/// skipped slots, repeated experts, runs longer than one window and window
+/// boundaries inside runs, which is what makes a mis-grouped window visible.
+void CheckKQuantDownGrouping() {
+  constexpr int experts = 8;
+  constexpr int cols = 512;
+  constexpr int tokens = 640;
+  constexpr int used = 1;
+  constexpr std::size_t guard = 16;
+  constexpr float poison = -1234567.0F;
+  std::vector<float> x(tokens * cols);
+  std::uint32_t seed = 0x8D0E7U;
+  // Mix ordinary and small activation rows: saturated SwiGLU alone misses
+  // rounding that appears in real predictor inputs.
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = Uniform(&seed, (i / cols) % 3 ? 2.0F : 1.0F / 64.0F);
+  // Every ninth slot routes to no expert, and the stride gives the experts
+  // uneven counts, so the sorted runs cross window boundaries.
+  std::vector<std::int32_t> ids(tokens * used);
+  for (int t = 0; t < tokens; ++t)
+    ids[t] = t % 9 == 4 ? -1 : (2 * t + t / 3) % experts;
+  // The grouped launch is only taken above eight ranks
+  // (tokens > kMoeDownSlots), so the fixture must cross that window: read the
+  // order the launch sorts into (expert, then slot) and require both a run
+  // longer than one window and windows that hold two routed experts.
+  std::vector<std::int32_t> slots(tokens);
+  for (int t = 0; t < tokens; ++t)
+    slots[t] = t;
+  std::stable_sort(slots.begin(), slots.end(),
+                   [&](int a, int b) { return ids[a] < ids[b]; });
+  std::size_t longest = 1;
+  for (int s = 1, run = 1; s < tokens; ++s) {
+    run = ids[slots[s]] == ids[slots[s - 1]] ? run + 1 : 1;
+    longest = std::max(longest, static_cast<std::size_t>(run));
+  }
+  std::size_t straddling = 0;
+  for (int base = 0; base + 8 <= tokens; base += 8) {
+    std::vector<std::int32_t> routed;
+    for (int s = base; s < base + 8; ++s)
+      if (ids[slots[s]] >= 0)
+        routed.push_back(ids[slots[s]]);
+    if (routed.size() > 1 && routed.front() != routed.back())
+      ++straddling;
+  }
+  std::cout << "Q5_K/Q6_K grouped down: " << tokens << " ranks, longest run "
+            << longest << ", " << straddling << " of " << tokens / 8
+            << " windows hold two experts\n";
+  if (longest <= 8 || straddling < 2)
+    throw std::runtime_error(
+        "grouped down fixture no longer crosses a window boundary");
+  auto* dx = Upload(x);
+  auto* di = Upload(ids);
+  for (int rows : {2048, 2049}) {
+    const std::vector<q::WeightType> formats = {q::WeightType::kQ5_K,
+                                                q::WeightType::kQ6_K};
+    std::vector<Experts> weights = {MakeQ5K(experts, rows, cols, 41),
+                                    MakeQ6K(experts, rows, cols, 43)};
+    const std::size_t count = tokens * used * rows;
+    const std::vector<float> dirty(count + 2 * guard, poison);
+    auto* scalar = Upload(dirty);
+    auto* batch = Upload(dirty);
+    const auto check_output = [&](const float* device, int n) {
+      const auto output = Download(device, dirty.size());
+      for (std::size_t i = 0; i < output.size(); ++i) {
+        if (i < guard || i >= guard + n * used * rows) {
+          if (output[i] != poison)
+            throw std::runtime_error("grouped down output guard changed");
+          continue;
+        }
+        const std::size_t slot = (i - guard) / rows;
+        // Expert 0's first block is nonfinite below, and a skipped slot is
+        // inactive: both must write zero, not poison or a NaN.
+        const bool zero =
+            ids[slot] < 0 || (ids[slot] == 0 && (i - guard) % rows == 0);
+        if (!std::isfinite(output[i]) || output[i] == poison ||
+            (zero && output[i] != 0.0F))
+          throw std::runtime_error("grouped down did not write a valid row");
+      }
+      return output;
+    };
+    for (std::size_t f = 0; f < weights.size(); ++f) {
+      // Q5_K keeps its scale first, Q6_K last (128 low-nibble bytes, 64
+      // high-bit bytes, 16 int8 scales, then d), so a nonfinite projection
+      // has to be planted at the format's own offset.
+      const std::size_t scale_offset =
+          formats[f] == q::WeightType::kQ5_K ? 0 : 208;
+      const __half infinite_scale = __float2half(INFINITY);
+      std::memcpy(weights[f].packed.data() + scale_offset, &infinite_scale,
+                  sizeof(infinite_scale));
+      auto* w = Upload(weights[f].packed);
+      CheckHip(hipMemcpy(scalar, dirty.data(), dirty.size() * sizeof(float),
+                         hipMemcpyHostToDevice),
+               "poison scalar output");
+      for (int t = 0; t < tokens; ++t)
+        if (qwen4exp_mmq_moe_vec(static_cast<int>(formats[f]), w, dx + t * cols,
+                                 di + t * used,
+                                 scalar + guard + t * used * rows, rows, cols,
+                                 1, experts, used, nullptr))
+          throw std::runtime_error("per-slot k-quant down launch failed");
+      const auto reference = check_output(scalar, tokens);
+      // Two slots of one expert must not share an activation row: a window
+      // that fed the run's first rank to every rank collapses these.
+      int a = -1, b = -1;
+      for (int t = 0; t < tokens && b < 0; ++t) {
+        if (ids[t] <= 0)
+          continue;
+        for (int u = t + 1; u < tokens && b < 0; ++u)
+          if (ids[u] == ids[t]) {
+            a = t;
+            b = u;
+          }
+      }
+      if (b < 0)
+        throw std::runtime_error("grouped down fixture lost a repeated expert");
+      if (std::memcmp(&reference[guard + a * rows],
+                      &reference[guard + b * rows], rows * sizeof(float)) == 0)
+        throw std::runtime_error(
+            "grouped down rows of one expert are indistinguishable");
+      // Widths above eight ranks take the grouped launch; eight and below keep
+      // the per-slot down view, so the switch is pinned from both sides, and
+      // 9/13/21 leave an ungrouped window tail.
+      for (int n : {2, 3, 7, 8, 9, 10, 13, 17, 21, 40, 160, 640}) {
+        CheckHip(hipMemcpy(batch, dirty.data(), dirty.size() * sizeof(float),
+                           hipMemcpyHostToDevice),
+                 "poison grouped output");
+        if (qwen4exp_mmq_moe_vec(static_cast<int>(formats[f]), w, dx, di,
+                                 batch + guard, rows, cols, n, experts, used,
+                                 nullptr))
+          throw std::runtime_error("grouped k-quant down launch failed");
+        const auto output = check_output(batch, n);
+        if (std::memcmp(reference.data() + guard, output.data() + guard,
+                        n * used * rows * sizeof(float)) == 0)
+          continue;
+        for (int i = 0; i < n * used * rows; ++i) {
+          if (std::memcmp(&reference[guard + i], &output[guard + i],
+                          sizeof(float)) != 0) {
+            std::cerr << "first changed slot/row=" << i / rows << "/"
+                      << i % rows << " expected=" << std::hexfloat
+                      << reference[guard + i] << " actual=" << output[guard + i]
+                      << std::defaultfloat << '\n';
+            break;
+          }
+        }
+        throw std::runtime_error("grouped k-quant down changed " +
+                                 std::string(TypeName(formats[f])) +
+                                 " at width " + std::to_string(n));
+      }
+      CheckHip(hipFree(w), "grouped k-quant weight free");
+    }
+    CheckHip(hipFree(scalar), "grouped scalar output free");
+    CheckHip(hipFree(batch), "grouped batch output free");
+  }
+  CheckHip(hipFree(dx), "grouped input free");
+  CheckHip(hipFree(di), "grouped IDs free");
+}
+
 void CheckPairedMmq() {
   constexpr int experts = 8, rows = 64, cols = 512, tokens = 65, used = 3;
   const auto a = MakeQ4K(experts, rows, cols, 11);
@@ -1755,6 +1916,7 @@ int main() {
     ReportVectorAccuracy();
     CheckVectorGrouping();
     CheckVectorGrouping(true);
+    CheckKQuantDownGrouping();
     CheckPairedMmq();
     bool ok = true;
     // Gate/up view: 64 experts, top-10, 640 x 2560 Q4_K.
