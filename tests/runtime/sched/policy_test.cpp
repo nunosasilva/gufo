@@ -279,20 +279,23 @@ void ShortPassesFollowTheirContext() {
   PrefillRate deep;
   deep.ObserveContext(7, 0, 130);
   deep.ObserveContext(7, 76000, 350);
-  // 350 ms of context: two groups, so decoders wait 175 ms, not 350.
+  // 350 ms of context: two groups, so decoders wait 175 ms, not 350. A
+  // short pass reads `kShortPassDecoderWait`, which kept its 250 ms.
   assert(groups(7, 76000, deep) == 2);
   // Within the wait it runs unsplit, as does every shallow pass.
   assert(groups(7, 40000, deep) == 1);
   assert(groups(512, 0, deep) == 1);
-  // 251K deep: 857 ms, four groups, the profile's maximum past that.
+  // 251K deep: 857 ms, four groups of 250 ms, the profile's maximum past
+  // that.
   assert(groups(7, 251000, deep) == 4);
   assert(groups(7, 1000000, deep) == 4);
-  // A unit of tokens still rides in one group, however slow: only the
-  // context splits a short pass.
+  // A unit of tokens still rides in one group, however slow: the short
+  // branch never reads the token rate, so only the context splits it.
   deep.Observe(4096, 8192);
   assert(groups(512, 0, deep) == 1);
   assert(groups(512, 76000, deep) == 2);
-  // Past a unit the token rule applies, as before.
+  // Past a unit the token rule applies: 513 tokens take about 1 s, five
+  // target waits, but two units.
   assert(groups(513, 76000, deep) == 2);
 }
 
@@ -311,11 +314,15 @@ void ProfiledPassesSplitByLayers() {
   assert(work.beside_decoders && work.max_tokens == 4096u &&
          work.layer_groups == 8);
 
-  // 2.1 s per pass: ceil(2100 / 250) = 9 groups, capped at 8.
+  // 2.1 s per pass: ceil(2100 / 200) = 11 groups, capped at 8.
   PrefillRate rate;
   rate.Observe(4096, 2100);
   assert(Prefill(policy.Next(queues, rate)).layer_groups == 8);
-  // 0.6 s: three groups of at most 250 ms.
+  // 1.0 s: five groups of at most 200 ms (four at the 250 ms this replaces).
+  PrefillRate second;
+  second.Observe(4096, 1000);
+  assert(Prefill(policy.Next(queues, second)).layer_groups == 5);
+  // 0.6 s: three groups of at most 200 ms.
   PrefillRate fast;
   fast.Observe(4096, 600);
   assert(Prefill(policy.Next(queues, fast)).layer_groups == 3);
@@ -325,23 +332,31 @@ void ProfiledPassesSplitByLayers() {
   assert(Prefill(policy.Next(queues, tiny)).layer_groups == 1);
 
   // A shorter remainder is a shorter pass, with fewer groups: 1,000 tokens
-  // at 2.1 s per 4,096 take about 513 ms, three groups of 250 ms, but get
+  // at 2.1 s per 4,096 take about 513 ms, three groups of 200 ms, but get
   // no more than one per 512-token unit: two.
   const std::vector<PrefillingRequest> tail{{.remaining_tokens = 1000}};
   const WorkQueues tail_queues{.prefilling = tail, .decoding = decoding};
   work = Prefill(policy.Next(tail_queues, rate));
   assert(work.max_tokens == 4096u && work.layer_groups == 2);
-  // 1,600 tokens take about 820 ms: four groups, the unit count.
+  // 1,600 tokens take about 820 ms: five target waits, but the unit floor
+  // caps the groups at four.
   const std::vector<PrefillingRequest> mid{{.remaining_tokens = 1600}};
   assert(Prefill(policy.Next({.prefilling = mid, .decoding = decoding}, rate))
+             .layer_groups == 4);
+  // The 2,048-token cold prompt measured beside decoders: 650 ms of work in
+  // four groups of 512 tokens, where 250 ms gave three.
+  PrefillRate cell;
+  cell.Observe(4096, 1300);
+  const std::vector<PrefillingRequest> half{{.remaining_tokens = 2048}};
+  assert(Prefill(policy.Next({.prefilling = half, .decoding = decoding}, cell))
              .layer_groups == 4);
   // A cached continuation's few tokens run unsplit.
   const std::vector<PrefillingRequest> continuation{{.remaining_tokens = 300}};
   assert(Prefill(policy.Next({.prefilling = continuation, .decoding = decoding},
                              rate))
              .layer_groups == 1);
-  // Up to one 512-token unit, even a slow pass runs unsplit: 512 tokens at
-  // 2 ms each would be five groups.
+  // Up to one 512-token unit the short branch decides, whatever the token
+  // rate says: 512 tokens at 2 ms each would be five groups.
   PrefillRate slow;
   slow.Observe(4096, 8192);
   const std::vector<PrefillingRequest> budget{{.remaining_tokens = 512}};
@@ -349,7 +364,7 @@ void ProfiledPassesSplitByLayers() {
       Prefill(policy.Next({.prefilling = budget, .decoding = decoding}, slow))
           .layer_groups == 1);
   // Past it, a slow pass gets at most one group per unit: 513 tokens take
-  // about 1 s, four target waits, but two units.
+  // about 1 s, five target waits, but two units.
   const std::vector<PrefillingRequest> past_budget{{.remaining_tokens = 513}};
   assert(Prefill(policy.Next({.prefilling = past_budget, .decoding = decoding},
                              slow))

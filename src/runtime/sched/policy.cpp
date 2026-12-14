@@ -34,7 +34,7 @@ std::size_t Policy::LayerGroups(const PrefillRate& rate,
   // group adds a decode round to its time to first token, and a unit of
   // tokens is what one group may carry, so its tokens never split it. Its
   // context can: deep in a long one the pass reads every attention row for
-  // those few tokens. A group carries at most the decoders' wait of that
+  // those few tokens. A group carries at most `kShortPassDecoderWait` of that
   // time, once few-token passes measured it; until then it runs unsplit.
   if (remaining_tokens <= options_.unit_tokens) {
     const auto context = rate.EstimateContext(request.position);
@@ -42,7 +42,7 @@ std::size_t Policy::LayerGroups(const PrefillRate& rate,
       return 1;
     return std::clamp<std::size_t>(
         static_cast<std::size_t>(std::ceil(
-            *context / PrefillRate::Milliseconds(kTargetDecoderWait))),
+            *context / PrefillRate::Milliseconds(kShortPassDecoderWait))),
         1, profile.max_layer_groups);
   }
   const std::size_t tokens = std::min(remaining_tokens, SharedPassTokens());
