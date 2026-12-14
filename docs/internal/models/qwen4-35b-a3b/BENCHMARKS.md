@@ -404,34 +404,45 @@ depth. Tokens per step are flat with depth for both drafters.
 
 Prefill runs the draft block over the prompt for MTP, and nothing at all for
 DFlash2, so the drafter choice is not free on the prompt side. UD-Q4_K_XL,
-greedy, medians of two runs (spread ≤1.2 %), `gufo bench -p <n> -n 128 -d
-<depth> -r 2` at the **f16 K/V default** (the served table below is q8_0; q8_0
-costs a further ~2.4 % of prefill shallow and ~5–8 % at depth, per the K/V
-section above), pp in tokens/s:
+`--kv-dtype q8_0` (the served configuration), greedy, medians of two runs
+(spread ≤1.3 %), `gufo bench -p <n> -n 128 -d <depth> -r 2`, pp in tokens/s:
 
-| cell (f16 K/V) | AR | MTP | DFlash2 |
+| cell (q8_0 K/V) | AR | MTP | DFlash2 |
 | --- | ---: | ---: | ---: |
-| pp2048, depth 0 | 3,583 | 3,430 (−4.3 %) | 3,577 (−0.2 %) |
-| pp8192, depth 0 | 3,634 | 3,435 (−5.5 %) | 3,611 (−0.6 %) |
-| pp2048, depth 32 k | 3,227 | 3,003 (−7.0 %) | 3,186 (−1.3 %) |
-| pp8192, depth 32 k | 3,402 | 3,129 (−8.0 %) | 3,368 (−1.0 %) |
-| tg128, depth 0 | 61.4 | 91.2 | 88.0 |
-| tg128, depth 32 k | 58.3 | 242.1 | 197.6 |
+| pp2048, depth 0 | 3,509 | 3,346 (−4.7 %) | 3,496 (−0.4 %) |
+| pp8192, depth 0 | 3,477 | 3,301 (−5.1 %) | 3,492 (+0.4 %) |
+| pp2048, depth 32 k | 3,078 | 2,910 (−5.5 %) | 3,044 (−1.1 %) |
+| pp8192, depth 32 k | 3,216 | 3,036 (−5.6 %) | 3,204 (−0.4 %) |
+| tg128, depth 0 | 60.5 | 65.6 | 77.6 |
+| tg128, depth 32 k | 57.3 | 262.6 | 247.2 |
 
-**MTP costs prefill 4.3–8.0 %**, and the cost grows with depth — the draft
-block attends over the whole prompt. **DFlash2 costs nothing measurable**
-(−1.4 to +2.8 % across the cells, no consistent sign): it encodes nothing during
-the prompt pass and starts its first draft round after the last layer.
+**MTP costs prefill 4.7–5.6 %** and the penalty is flat in depth at this
+storage. **DFlash2 costs nothing measurable** (−1.1 to +0.4 %, no consistent
+sign): it encodes nothing during the prompt pass and starts its first draft
+round after the last layer.
 
-Under the tracer a `-p 8192` pass is 2,690.9 ms of GPU time in AR, +114.8 ms for
-MTP (+4.3 % GPU, +5.1 % wall) and +5.7 ms for DFlash2. MTP's share is the draft
-block over the prompt: `mul_mat_q8_decode_batch` ×8 (+40.4 ms), one extra
+The same cells at the f16 default (the earlier measurement) are 3,583 / 3,634 /
+3,227 / 3,402 for AR, i.e. q8_0 costs **2.1–2.5 % at 2 k, 3.3–4.3 % at 8 k and
+4.6–5.6 % at 32 k** — the low end of the −5 to −8 % the K/V section above
+records at 200 k. There MTP paid 4.3–8.0 % and the cost grew with depth; at
+q8_0 it does not.
+
+The shallow `tg128` cells are not comparable across storage: MTP reads 65.6 at
+q8_0 against 91.2 at f16, but a `-n 512` probe gives −11.5 % / −8.0 %, so the
+128-token figure is an acceptance artefact rather than a decode penalty, and the
+depth cells (where drafters *gain* on q8_0, MTP +5 % and DFlash2 +25 %) are the
+ones to read.
+
+Under the tracer a `-p 8192` pass is 2,690.9 ms of GPU time in AR at f16, +114.8
+ms for MTP (+4.3 % GPU, +5.1 % wall) and +5.7 ms for DFlash2. MTP's share is the
+draft block over the prompt: `mul_mat_q8_decode_batch` ×8 (+40.4 ms), one extra
 full-width causal-attention launch (+17.9 ms), `HcMixEpilogue` (+11.6 ms),
 norms, quantization and the down projection (+15.4 ms over three kernels, the
 remaining ~4 ms the embedding blend), and ~22 ms more trunk MoE at unchanged
 launch counts. Before a process's first prefill MTP also pays a one-time GPU
 cost of about 120 ms (`copyBuffer` ×59,259 plus `SketchQ4KKernel`, ~0.5 s of
-wall time) that `gufo bench` does not attribute to the prompt.
+wall time) that `gufo bench` does not attribute to the prompt. At q8_0 the same
+draft block accounts for ~94 ms of the +126 ms the untraced cells show (−5.1 %).
 
 Prefill through the server, one distinct fresh prompt per request so nothing is
 a cache hit (`cached_tokens = 0` on all 180 requests), q8_0 K/V, aggregate = Σ
@@ -451,11 +462,11 @@ staircase, 606 → 1,311 → … → 5,666 ms. Concurrency therefore costs **3.0
 6.3 %** of aggregate prefill at 8 k prompts (AR / MTP / DFlash2) and 12.8 / 10.2 %
 at 2 k, where the prompts are too short to amortise the per-chunk overhead.
 
-Serving also runs **11.7 % behind `gufo bench` at 8,192 tokens** (3,210 against
-3,634), though the two differ in storage as well as shape. The shape part is
-known: the server sends 4,096-token chunks, so a 8,192-token prompt costs one
-extra chunk boundary plus a trailing 54-token chunk (614 tok/s, 88 ms ≈ 3.5 % of
-the cell), where bench sends one 8,192-row pass.
+Serving also runs **7.7 % behind `gufo bench` at 8,192 tokens** at this storage
+(3,210 against 3,477). Two causes were measured separately: per-chunk overhead
+(the server sends 4,096-token chunks, worth ~5 % on the same shape) and a
+trailing 54-token chunk at 8,192 tokens (614 tok/s, 88 ms ≈ 3.5 % of the cell),
+where bench sends one 8,192-row pass. They do not simply add.
 
 The historical figures reproduce: 3,583 tok/s at `-p 2048` depth 0 against the
 3,596 documented f16 row (−0.4 %), with −0.6 % session drift across the sweep.
