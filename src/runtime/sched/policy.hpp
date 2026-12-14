@@ -21,11 +21,23 @@ namespace gufo::sched {
 /// one such pass.
 inline constexpr std::size_t kPrefillUnitTokens = 512;
 
-/// Longest a decoder should wait for one layer group of a prompt pass. The
-/// group count follows from the measured pass time, up to the profile's
-/// maximum and one group per unit of the pass's tokens. A pass within a unit
-/// is split only by the time passes like it spent on a context as deep.
-inline constexpr std::chrono::milliseconds kTargetDecoderWait{250};
+/// Longest a decoder should wait for one layer group of a pass of more than
+/// one unit of tokens. The group count follows from the measured pass time,
+/// up to the profile's maximum and one group per unit of the pass's tokens.
+/// Measured on gfx1151: from 250 to 200 ms costs a served prompt 0-4.5% of
+/// its wall at 2,048-131,072 prompt tokens, and gives the decoders beside it
+/// up to 27% more tokens during the pass, with the longest wait they see
+/// falling 11-25% (docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md). The
+/// next rung, 167 ms, costs 10-15% in two measured cells.
+inline constexpr std::chrono::milliseconds kTargetDecoderWait{200};
+
+/// The wait for a pass of at most one prefill unit (see `kPrefillUnitTokens`),
+/// which nothing but the depth its few tokens attend over can split: a cached
+/// continuation, or the tail of a prompt. Left at the value the long passes
+/// were measured against, because every group here also adds a round to the
+/// pass's own time to first token, and that regime has no measurement of its
+/// own.
+inline constexpr std::chrono::milliseconds kShortPassDecoderWait{250};
 
 /// Prompts prefill shortest remaining first, which minimises the mean time
 /// to first token. A prompt that has waited while others prefilled this many
