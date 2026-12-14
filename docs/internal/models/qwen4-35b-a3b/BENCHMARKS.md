@@ -462,11 +462,17 @@ staircase, 606 → 1,311 → … → 5,666 ms. Concurrency therefore costs **3.0
 6.3 %** of aggregate prefill at 8 k prompts (AR / MTP / DFlash2) and 12.8 / 10.2 %
 at 2 k, where the prompts are too short to amortise the per-chunk overhead.
 
-Serving also runs **7.7 % behind `gufo bench` at 8,192 tokens** at this storage
-(3,210 against 3,477). Two causes were measured separately: per-chunk overhead
-(the server sends 4,096-token chunks, worth ~5 % on the same shape) and a
-trailing 54-token chunk at 8,192 tokens (614 tok/s, 88 ms ≈ 3.5 % of the cell),
-where bench sends one 8,192-row pass. They do not simply add.
+Serving also comes out **behind `gufo bench` at 8,192 tokens** (3,210 against
+3,477 q8_0), and the reason is not pass geometry: `gufo bench` sends one
+8,192-row pass where the served path sends two 4,096-row ones, but a wider pass
+is not faster — its own prefill work clock is flat (+1.1 to +3.3 % warm, and
+`gufo bench`'s 4,096-row cell reads the same as its 8,192-row one, 3,216/3,179
+against 3,176/3,165). What the narrow pass buys is **yield rounds for the
+decoders beside it**, which is where the served wall time goes: at a 200 ms
+cadence a 4,096-row pass gets eight groups and lends them, while the same
+prompt in one 8,192-row pass can only yield eight times over twice the work
+(+52–63 % decoder gap, −38–43 % decode during the pass). The 54-token tail
+chunk is real but small (614 tok/s, 88 ms ≈ 3.5 % of the cell).
 
 The historical figures reproduce: 3,583 tok/s at `-p 2048` depth 0 against the
 3,596 documented f16 row (−0.4 %), with −0.6 % session drift across the sweep.
