@@ -270,7 +270,7 @@ private:
 };
 
 // Beside decoders, prompts keep the 4,096-row pass and split it into layer
-// groups: one pass takes about 2.1 s, a decode step about 34 ms.
+// groups: one 4,096-row pass takes about 1.3 s, a decode step about 34 ms.
 constexpr std::size_t kMaxPrefillLayerGroups = 8;
 // Every batched plan runs inside a layer hook (Executor::kHookParkedRows),
 // so each round decodes all decoders at once rather than one in turn.
