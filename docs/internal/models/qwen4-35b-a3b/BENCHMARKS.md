@@ -289,42 +289,39 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-As of December 12, 2026, `feat/qwen4exp-q8-kv` measured on the tree whose parent
-is `f8c18ac5` (the branch has since been rebased onto `720002c8`, which changes
-an NPU encoder pool and a CI test script, no path a cell below exercises), this
-host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
-UD-Q4_K_XL, `gufo bench -p 2048 -n 64 -d 0,200000 -r 2`, medians of two runs
-with the spread the tool reports.
+Re-measured on `adb90a36` on December 15, 2026 on this host (Ryzen AI MAX+ 392,
+gfx1151, 64 GB), platform profile `performance`, UD-Q4_K_XL, two
+`gufo bench -p 2048 -n 64 -d 0,200000 -r 2` runs per storage (four repetitions);
+means and standard deviations over those four runs.
 
 | Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 3,596 ± 6 | 3,509 ± 4 (−2.4%) | 61.1 ± 0.8 | 60.0 ± 1.2 (−1.8%) |
-| 200,000 | 2,884 ± 3 | 2,672 ± 11 (−7.4%) | 56.6 ± 0.0 | 54.9 ± 0.0 (−3.0%) |
+| 0 | 3,596 ± 68 | 3,522 ± 24 (−2.0%) | 61.3 ± 1.1 | 60.6 ± 1.1 (−1.2%) |
+| 200,000 | 2,844 ± 38 | 2,652 ± 6 (−6.7%) | 55.0 ± 2.3 | 55.9 ± 0.7 (+1.7%) |
 
-Decode costs a little too, and the sign is reproducible rather than noise: in
-the four sessions this branch was measured in, the 200,000-token cell read
-−2.1%, −1.4%, −2.2% and −3.0%, and the shallow one −1.7%, −0.3%, −1.6% and
-−1.8% — q8_0 slower every time, by less than the prefill cost. That is the
-same per-key-tile staging described below, kept small because the indexer's
-extent bounds how many tiles a decode step reads; a deeper context reads more
-of them, which is why the loss grows from 1–2% to 2–3%. `-r 2` gives only the
-range of two samples, so the four-session figures are the ones to quote. In
-the prefill column the sign reproduces too, but across sessions the
-200,000-token q8_0 cell read 2,663 to 2,733, so quote its magnitude as −5 to
-−8% rather than exactly −7.4%. Two things cost this, and their sizes differ
-with depth. At a wide batch the f16 run keeps the fused `AttentionF16Gemm`
-(projection, norm and RoPE in one WMMA launch) and q8_0 takes `Dense +
-PrepareAttention`, because that epilogue cannot quantize in place: a roughly
-constant per-token cost, which is what the shallow cell shows. At depth a
-second, per-key-tile cost adds to it: staging a quantized tile is an 8-byte
-load plus its scale, one conversion to half per value and one packed half2
-multiply per pair, where f16 copies one 16-byte `uint4`; a deep prefill walks
-every key of the context for every query tile. That is why the penalty grows
-with context, and why decode's loss stays small until the context is deep: the
-indexer caps how many tiles a decode step reads, and a deeper context reads
-more of them (the f16 column barely moves from 61.1 to 56.6 over 200,000
-tokens). **The storage is a memory trade that costs prefill and a little
-decode, not a speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
+The shallow decode cost reproduces at about 1% (`60.6` against `61.3`), below
+the 2.0% prefill loss there. At 200,000 tokens the four q8_0 runs read 54.9,
+56.1, 56.2 and 56.3 tok/s against f16's 52.1, 54.0, 56.6 and 57.1, so the
+ranges overlap and the earlier 2–3% decode loss did not reproduce on this
+base. The mechanism is still the same per-key-tile staging described below: a
+deeper context reads more tiles, though the indexer's extent bounds how many a
+decode step reads, so any loss stays small beside the prefill cost. In the
+prefill column the sign reproduces across pairs: the 200,000-token q8_0 runs
+read 2,645 to 2,659 tok/s against f16's 2,801 to 2,878, so quote its magnitude
+as −6 to −8% rather than exactly −6.7%. Two things cost this, and their sizes
+differ with depth. At a wide batch the f16 run keeps the fused
+`AttentionF16Gemm` (projection, norm and RoPE in one WMMA launch) and q8_0
+takes `Dense + PrepareAttention`, because that epilogue cannot quantize in
+place: a roughly constant per-token cost, which is what the shallow cell shows.
+At depth a second, per-key-tile cost adds to it: staging a quantized tile is an
+8-byte load plus its scale, one conversion to half per value and one packed
+half2 multiply per pair, where f16 copies one 16-byte `uint4`; a deep prefill
+walks every key of the context for every query tile. That is why the penalty
+grows with context, and why decode's loss stays small until the context is
+deep: the indexer caps how many tiles a decode step reads, and a deeper context
+reads more of them (the f16 column moves from 61.3 to 55.0 over 200,000
+tokens). **The storage is a memory trade that costs prefill and can cost a
+little decode, not a speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
 --report` gives 0 B of scratch for all five families, the same as their f16
 twins; `AttentionKernel<4>`'s quantized twin needed `kBatch` 8 -> 4 to stay
 clean, which the concurrency table below (the only one that reaches that
