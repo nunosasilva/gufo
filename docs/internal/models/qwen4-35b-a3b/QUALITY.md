@@ -297,7 +297,9 @@ which stays true however far `main` moves. Re-take the pair only if a commit
 between the branch's parent and the merge target touches
 `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
 `src/models/qwen38_flash_next`, `tests/families/qwen/qwen4exp` or
-`tools/ci/kernel-resources.json`.
+`tools/ci/kernel-resources.json`. The pair must be re-taken on every rebase
+against whatever `origin/main` names at that time: any commit between the
+branch's parent and the merge target that touches those paths is the trigger.
 
 **A checkpoint round trip on the quantized storage**: a q8_0 session with
 `--cache-disk` captures a 280-token prefix; a restarted session on the same
