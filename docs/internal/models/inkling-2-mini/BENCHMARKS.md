@@ -329,9 +329,12 @@ ceiling 240.55 GB/s read and 220.96 GB/s write
 run, greedy, 32 decode tokens after the prefill. The branch has since been
 rebased forward four times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`) and re-qualified
 by the bit-exact gates after each (contract, chunk invariance, verification,
-drafter); the timings in this table were not re-measured after those rebases, and
-the token stream behind them is not in the repository (MoE routing makes absolute rates stream-dependent; both storages
-are always measured on one stream).
+drafter). The table was re-measured on `adb90a36` (build `6b6a5266`, December
+15, 2026, medians of two runs each, `~/.cache/gufo-ids/210k.bin` as the token
+stream); the earlier fill on `1f7792ba` read 3 to 5% lower on prefill and the
+same on decode. The token stream is not in the repository (MoE routing makes
+absolute rates stream-dependent; both storages are always measured on one
+stream).
 The fp16 rows of the change run main's code path unchanged: every Q8_0
 addition is a compile-time `if constexpr (Q8)`/`template<bool Q8>` branch,
 `false` here, which the second-machine oracle comparison below confirms by
@@ -340,15 +343,16 @@ pin the token stream as much as the code, so they are not quoted.
 
 | Depth (tokens) | pp f16 | pp q8_0 | tg f16 (tok/s) | tg q8_0 (tok/s) | tg gain |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2,048 | 2,582 | 2,509 | 47.6 | 48.2 | +1.1% |
-| 32,768 | 2,423 | 2,343 | 37.7 | 40.3 | +6.9% |
-| 131,072 | 1,801 | 1,711 | 24.4 | 30.7 | +25.9% |
-| 200,000 | 1,524 | 1,434 | 19.7 | 26.1 | +32.9% |
+| 2,048 | 2,681 | 2,621 | 47.5 | 48.1 | +1.3% |
+| 32,768 | 2,527 | 2,443 | 38.3 | 41.0 | +7.1% |
+| 131,072 | 1,857 | 1,791 | 24.8 | 30.3 | +22.2% |
+| 200,000 | 1,569 | 1,489 | 19.7 | 26.1 | +32.8% |
 
 Medians of two runs per cell, alternating the dtype order between passes. This
-machine's own spread was 2 to 5% on prefill and 1 to 4% on decode between the
-passes (its clocks drift over the 40 minutes a sweep takes), so differences
-under a few percent are not resolved.
+machine's own spread on the re-measured table was under 3.5% on prefill and
+under 2.1% on decode (one cell, q8_0 at 32,768, 5.1%); its clocks drift over
+the 40 minutes a sweep takes, so differences under a few percent are not
+resolved.
 
 A second gfx1151 machine (Ryzen AI Max+ 395, 128 GB, `balanced`, reported in
 #1603) reproduced the memory side: 2.3 GiB less GPU memory at load, cached
@@ -372,9 +376,9 @@ matters more than the bandwidth one.
 
 Decode is what the storage buys: at 200,000 tokens the eight global-attention
 visits read 6.55 GB of fp16 K/V per token and 3.49 GB quantized, and the
-measured token time falls from 50.9 to 38.3 ms. Prefill pays for it: 3 to 6%
-slower with Q8_0 (medians -2.8% at 2,048, -3.3% at 32,768, -5.0% at 131,072,
--5.9% at 200,000), the dequantize in the tile load.
+measured token time falls from 50.9 to 38.3 ms. Prefill pays for it: 2 to 5%
+slower with Q8_0 (medians -2.2% at 2,048, -3.3% at 32,768, -3.5% at 131,072,
+-5.1% at 200,000), the dequantize in the tile load.
 
 Memory the engine claims (`Engine::session_bytes`, what the runner multiplies
 by `--sessions`), one session:
