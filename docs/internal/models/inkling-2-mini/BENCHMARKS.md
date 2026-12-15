@@ -511,7 +511,7 @@ ceiling 240.55 GB/s read and 220.96 GB/s write
 `1f7792ba` and the change, both the `gpu-test` CMake preset (RelWithDebInfo,
 `-DNDEBUG` engine libraries), `inkling2_bench`, UD-Q4_K_XL, one process per
 run, greedy, 32 decode tokens after the prefill. The branch has since been
-rebased forward three times (`9594b1cc`, `42ab92b2`, `720002c8`) and re-qualified
+rebased forward four times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`) and re-qualified
 by the bit-exact gates after each (contract, chunk invariance, verification,
 drafter); the timings in this table were not re-measured after those rebases, and
 the token stream behind them is not in the repository (MoE routing makes absolute rates stream-dependent; both storages
