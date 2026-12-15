@@ -446,7 +446,7 @@ as 576 B rows, or 576 B values behind 1,088 B keys
 on the machine the Q8_0 section above describes (`gfx1151`, 64 GB unified
 LPDDR5X-8533, 61 GiB visible / 56 GB GTT, platform profile `performance` before
 and after the sweep), `feat/inkling2-kv-q4` on `9594b1cc` plus the change (rebased since onto
-`42ab92b2` and `720002c8`, gates re-run, these timings not), `gpu-test` preset,
+`42ab92b2`, `720002c8` and `adb90a36`, gates re-run, these timings not), `gpu-test` preset,
 UD-Q4_K_XL, one process per run, greedy, 32 decode tokens:
 `inkling2_bench --model UD-Q4_K_XL.gguf --ids 210k.bin --ctx 200704 --ctxs
 2048,32768,131072,200000 --decode 32`.

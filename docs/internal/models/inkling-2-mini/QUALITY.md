@@ -283,8 +283,8 @@ scale, 4-bit quants); `--kv-dtype q8_0/q4_0` keeps Q8_0 keys and takes the
 4-bit values. Both are opt-in. They hold 28% and 41% of the fp16 state against
 Q8_0's 53%, and they cost quality, so Q8_0 stays the default.
 
-Same build (`feat/inkling2-kv-q4` on `9594b1cc`, rebased since onto `42ab92b2`
-and `720002c8` with the gates re-run and these figures not), UD-Q4_K_XL,
+Same build (`feat/inkling2-kv-q4` on `9594b1cc`, rebased since onto `42ab92b2`,
+`720002c8` and `adb90a36` with the gates re-run and these figures not), UD-Q4_K_XL,
 `ids.bin`, 2,048
 prompt positions then 64 greedy tokens, `inkling2_kv_dtype_test --kv-dtype
 <storage> --min-top1 93`; KL over the fp16 run's top 64 plus a tail bucket on
