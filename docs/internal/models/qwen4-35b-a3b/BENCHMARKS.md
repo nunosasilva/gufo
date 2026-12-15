@@ -503,7 +503,11 @@ row cannot fix it, because a power-of-two page has only power-of-two divisors.
 
 State, from the same row widths the engine allocates: a full 200,704-token
 session's K/V is **3.828 GiB** as f16 and **2.034 GiB** as q8_0 (10 layers ×
-2 planes × 480 B saved per token). The basis for the session count is those
+2 planes × 480 B saved per token). Per token the trunk's rows are 20.0 KiB as
+f16 and 10.6 KiB as q8_0, the indexer's pooled keys add 0.6 KiB, and the
+built-in predictor's one attention block adds 2.1 KiB (f16 in both storages):
+22.7 KiB of state per token as f16 and 13.3 KiB as q8_0 with the predictor
+resident, 20.6 and 11.3 KiB without it. The basis for the session count is those
 rows alone: 22.25 GiB are left beside the 33.75 GiB of resident weights (the
 `size` column of `gufo bench`) on a 56 GiB device, which is 5.8 rows-only
 sessions as f16 and 10.9 as q8_0 — so the engine's eight-session concurrency cap

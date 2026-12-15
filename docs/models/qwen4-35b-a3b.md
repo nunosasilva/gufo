@@ -43,13 +43,15 @@ the drafter with `--dflash-model` and the projector with `--mmproj`.
 
 Use [`--lora`](../lora.md#text-adapters) to register a GGUF adapter. You can target the [trunk projections](../internal/models/qwen4-35b-a3b/README.md#text-adapters) and the language model head (`output.weight`) when it is separate from `token_embd.weight`. MTP and DFlash2 keep their original weights. The adapted model verifies their proposals.
 
-Memory grows with the context in use: about 22.5 KiB per token, K/V rows and
+Memory grows with the context in use: about 22.7 KiB per token, K/V rows and
 indexer pools, with the default f16 storage and the built-in predictor. Gufo
 reserves the configured capacity when it starts. `--kv-dtype q8_0` stores the
-ten full-attention layers' K/V rows as Q8_0 instead, taking 13.1 KiB per token;
-the predictor's own rows and the indexer's pools stay f16. The two storages
-cannot share checkpoints. As of December 2026, on a 1,158-token prompt Q8_0
-chooses the default storage's next token 96.98% of the time.
+ten full-attention layers' K/V rows as Q8_0 instead, taking 13.3 KiB per token;
+the predictor's own rows and the indexer's pools stay f16. It is a memory trade
+rather than a speedup: prompt processing is 2–7% slower and decode changes
+little. The two storages cannot share checkpoints. As of December 2026, on a
+1,158-token prompt Q8_0 chooses the default storage's next token 96.98% of the
+time.
 
 ## Thinking
 
