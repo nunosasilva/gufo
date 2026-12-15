@@ -13,14 +13,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
-namespace {
-
-// A row is [scales][quants]: one fp16 scale per 32 values, then the int8
-// values. The writer divides by the scale it stores, so a value reads back as
-// exactly `q * d` and requantizing unchanged values is a fixed point. Readers
-// produce the same fp16 registers the f16 path loads, so no arithmetic, order
-// or reduction changes: `if constexpr (kQ8)` keeps the f16 instruction stream
-// the one this engine already ran.
+inline namespace kv_q8_detail {
 
 __device__ __forceinline__ float KvQ8Scale(const std::uint8_t* row,
                                            std::uint32_t index) {
@@ -117,8 +110,9 @@ __device__ __forceinline__ void KvQ8StoreWarp(float value, std::uint8_t* row,
   KvQ8Quants(row, kv_dim)[offset + lane] = static_cast<std::uint8_t>(q);
 }
 
-/// Writer: `count` values (whole blocks) from `src` into one row, starting at
-/// the block-aligned value `row_offset`. One block per warp per pass.
+/// Writer: `count` values (whole blocks) from `src` into one row at the
+/// block-aligned destination `row_offset`; `src` is indexed from zero. One
+/// block per warp per pass.
 __device__ __forceinline__ void KvQ8StoreValues(const float* src,
                                                 std::uint8_t* row,
                                                 std::uint32_t kv_dim,
@@ -144,5 +138,5 @@ constexpr std::size_t KvRowBytesOf(std::uint32_t kv_dim, bool kQ8) {
   return KvRowBytes(kv_dim, kQ8 ? KvDtype::kQ8_0 : KvDtype::kF16);
 }
 
-}  // namespace
+}  // namespace kv_q8_detail
 }  // namespace gufo::models::qwen4exp::rocm

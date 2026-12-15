@@ -37,8 +37,8 @@ inline constexpr std::uint32_t DecodeConcurrencyForSessions(
 /// Reads the `--kv-dtype` the model extensions declare (extension.json) from
 /// a command's explicit options: absent keeps f16, the engine's original
 /// layout, and an unknown value is refused with `error` set. Defined in
-/// runner.cpp so every entry point (serve, chat, prompt, bench) resolves it
-/// the same way.
+/// kv_dtype_option.cpp so every entry point (serve, chat, prompt, bench)
+/// resolves it the same way.
 bool ResolveKvDtypeOption(
     const std::map<std::string, ext::OptionValue, std::less<>>& options,
     KvDtype* out, std::string* error);
