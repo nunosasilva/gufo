@@ -172,9 +172,11 @@ public:
   // Optional stream classes for disk writes and restores; empty leases keep
   // the constructor's. Call before the first Write or Restore.
   void SetStreamClasses(StreamLease write, StreamLease restore);
+  // `progress`, when given, runs after each piece settles.
   void Write(DiskFileId, const DiskManifest&, std::span<PersistenceSource>,
              TransferTiming&, std::stop_token = {},
-             const std::function<bool()>& model_idle = {});
+             const std::function<bool()>& model_idle = {},
+             const std::function<void()>& progress = {});
   // Invalidation happens before fallback. Cancellation also invalidates, but
   // does not run fallback. All loads and disk pins settle before either path.
   // dependency_failed runs after invalidation and before fallback, only for
@@ -262,6 +264,11 @@ public:
   // is not queued, or waits on slot preservation (directly or through an
   // earlier job's dependency), which completes outside the queue.
   [[nodiscard]] std::size_t WritesAhead(CheckpointId) const;
+  // When the queue last accepted a job, the worker took one or a piece
+  // settled: a queue whose writes read live rows is stalled once this falls
+  // behind.
+  [[nodiscard]] std::chrono::steady_clock::time_point LastProgress()
+      const noexcept;
   void Drain();
   void Stop();
   [[nodiscard]] PersistenceQueueStats Stats() const;
