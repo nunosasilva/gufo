@@ -24,6 +24,7 @@ class WeightSource;
 namespace gufo::models::qwen4exp {
 class Model;
 class ModelTraits;
+struct ModelOptions;
 namespace rocm {
 struct Qwen4expOps;
 }  // namespace rocm
@@ -42,6 +43,14 @@ inline constexpr std::uint32_t DecodeConcurrencyForSessions(
 bool ResolveKvDtypeOption(
     const std::map<std::string, ext::OptionValue, std::less<>>& options,
     KvDtype* out, std::string* error);
+
+/// Resolves the prompt and chat drivers' `--kv-dtype` from the selected
+/// provider options into the loader's ModelOptions (`options->kv_dtype`):
+/// absent keeps f16, an unknown value sets `error` and leaves it unchanged.
+/// LoadQwen4expModel calls this before Model::Load.
+[[nodiscard]] bool ResolveQwen4expPromptModelKvDtype(
+    const ext::ParsedOptions& provider_options, ModelOptions* options,
+    std::string* error);
 
 #if defined(ENGINE_ENABLE_HIP)
 /// The serving runner of the model `traits` describes, launching through
