@@ -201,10 +201,9 @@ public:
   void PlaceNgramTable(std::uint64_t host_needed);
   /// Storage of the trunk's persistent K/V rows (ModelOptions::kv_dtype).
   [[nodiscard]] KvDtype KvStorage() const noexcept { return options_.kv_dtype; }
-  /// Bytes of one K or V row of one full-attention layer (kv_layout.hpp).
-  [[nodiscard]] std::size_t KvRowWidth() const noexcept {
-    return KvRowBytes(config().AttentionKvDim(), options_.kv_dtype);
-  }
+  /// Bytes of one K or V row of one full-attention layer on this rank
+  /// (kv_layout.hpp).
+  [[nodiscard]] std::size_t KvRowWidth() const noexcept;
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.

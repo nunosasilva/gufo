@@ -354,6 +354,22 @@ void TestKvDtypeOptions() {
           "a refused --kv-dtype must not change the storage");
   }
 
+  // The prompt and chat drivers read TextPromptOptions::provider_options, the
+  // same explicit-option map bench and serve resolve; a value there must
+  // reach the same storage choice.
+  {
+    gufo::ext::TextPromptOptions prompt_options;
+    prompt_options.provider_options["--kv-dtype"] =
+        gufo::ext::OptionValue{std::string{"q8_0"}};
+    dtype = qfn::KvDtype::kF16;
+    error.clear();
+    Check(qfn::ResolveKvDtypeOption(prompt_options.provider_options, &dtype,
+                                    &error),
+          "a prompt --kv-dtype must be accepted");
+    Check(dtype == qfn::KvDtype::kQ8_0 && error.empty(),
+          "a prompt --kv-dtype must choose q8_0");
+  }
+
   // ParseKvDtype is the parser behind it: same accept set, same refusal.
   Check(qfn::ParseKvDtype("f16") == qfn::KvDtype::kF16,
         "ParseKvDtype must accept f16");

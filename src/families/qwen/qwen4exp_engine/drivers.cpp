@@ -205,6 +205,12 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
     std::cerr << "Unsupported " << name << " chat template: " << error << '\n';
     return nullptr;
   }
+  KvDtype kv_dtype = KvDtype::kF16;
+  std::string kv_error;
+  if (!ResolveKvDtypeOption(opt.provider_options, &kv_dtype, &kv_error)) {
+    std::cerr << name << ": " << kv_error << '\n';
+    return nullptr;
+  }
   auto model = models::qwen4exp::Model::Load(
       opt.model_path,
       {.max_context = kDefaultContext,
@@ -217,7 +223,8 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
        .max_draft_tokens = opt.draft_tokens,
        .vision_model_path = opt.vision_model_path,
        .traits = &traits,
-       .ops = &ops},
+       .ops = &ops,
+       .kv_dtype = kv_dtype},
       &error);
   PrintModelLoadTime(load_start, model != nullptr);
   if (!model)

@@ -494,6 +494,10 @@ const Config& Model::config() const noexcept {
   return weights_->config;
 }
 
+std::size_t Model::KvRowWidth() const noexcept {
+  return KvRowBytes(device_->trunk_heads().AttentionKvDim(), options_.kv_dtype);
+}
+
 void Model::PlaceNgramTable(std::uint64_t host_needed) {
   if (!ngram_ || ngram_->Resident())
     return;
