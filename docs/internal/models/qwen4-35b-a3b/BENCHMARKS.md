@@ -517,6 +517,104 @@ state and private buffers are counted. Eight against five is the honest pair for
 516-token prefix is 88,207,536 B as f16 and 83,253,936 B as q8_0, the
 difference being exactly `516 × 10 × 2 × 480`.
 
+## Prefill yield cadence (December 14, 2026)
+
+Measured on the pre-rebase 8-slot branch, whose cadence code is the same as this
+branch's (`src/runtime/sched/policy.cpp`, `tests/runtime/sched/policy_test.cpp`,
+`kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`);
+`src/runtime/sched/policy.hpp` differs only in the comment citing this section.
+Not retaken on `adb90a36` or `5b58d311`.
+
+A prompt that prefills beside decoders is split by layers, with one decode round
+between groups, so a decoder waits one group rather than one 4,096-row pass. A
+pass of more than 512 tokens gets `ceil(measured pass time /
+kTargetDecoderWait)` groups, capped by `kMaxPrefillLayerGroups` (eight, in
+`src/families/qwen/qwen4exp_engine/runner.cpp`) and by one group per 512 tokens;
+a pass of at most 512 tokens — a cached continuation, or a prompt's tail — is
+sized by the depth it attends over against `kShortPassDecoderWait` (250 ms).
+The target is **200 ms**, from 250 ms, which takes a 4,096-row pass from five
+or six groups to seven and a 2,048-token prompt from three groups to four.
+
+Measured with `tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V,
+MTP, 8 sessions), a cold prompt fired 96 tokens into a greedy decode stream,
+three binaries (250, 200 and 167 ms), two passes each in opposite order with
+250 ms measured first and last, medians below with the spread across the two
+passes. The tool fails any cell it cannot attribute: every decode stream must be
+a cache hit and every prefill a miss, every stream must token-match a no-prefill
+reference cohort of the same size before `lost_ms` is subtracted, and the group
+count must match the policy's own arithmetic over the calibration pass. That
+last check tells a calibrated server from an uncalibrated one only where the
+two disagree: at 200 ms a full pass predicts 7 groups against the fallback's 8,
+so it is evidence for the 8 k and 32 k cells, while a 2,048-token cell is 4
+either way and is not. Prefill wall is prompt tokens over the client's own
+request clock; `work` is the server's prefill clock, which excludes the yielded
+time.
+
+| target | groups at 8 k | prefill wall 8 k, 1 / 4 decoders | decode during, 1 / 4 | longest decoder wait, 1 / 4 |
+| ---: | ---: | ---: | ---: | ---: |
+| **250 ms (before)** | 5.5 | 2,578 / 2,432 | 18.6 / 55.0 | 325 / 338 ms |
+| **200 ms (now)** | 7 | **2,505 / 2,328** | **21.1 / 67.2** | **273 / 294 ms** |
+| 167 ms | 8 | 2,387 / 2,185 | 24.2 / 78.4 | 250 / 279 ms |
+
+Per cell for 200 ms, with the 250 ms value it is compared against:
+
+| cold prompt | dec | prefill wall (spread) | vs 250 ms | work | decode during | vs 250 ms | longest wait | before |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 1 | 2,321 (2,252–2,390) | −1.5 % | 3,043 | 23.8 | +15 % | 247 ms | 287 ms |
+| 2,048 | 4 | 2,207 (2,138–2,277) | −0.1 % | 3,178 | 78.4 | −9 % | 223 ms | 297 ms |
+| 8,192 | 1 | 2,505 (2,458–2,551) | −2.9 % | 3,033 | 21.1 | +14 % | 273 ms | 325 ms |
+| 8,192 | 4 | 2,328 (2,307–2,350) | −4.3 % | 3,076 | 67.2 | +22 % | 294 ms | 338 ms |
+| 32,768 | 1 | 2,501 (2,493–2,509) | −2.7 % | 2,925 | 19.3 | +17 % | 301 ms | 341 ms |
+| 32,768 | 4 | 2,304 (2,297–2,312) | −3.7 % | 2,917 | 57.5 | +19 % | 331 ms | 372 ms |
+| 131,072 | 4 | 2,159 | −4.5 % | 2,700 | 52.0 | +27 % | 374 ms | 437 ms |
+
+The 250 ms column it is read against, same hour: 2,356 (2,213–2,500) / 2,208 /
+2,578 / 2,432 (2,377–2,487) / 2,570 / 2,392 / 2,260 tok/s, decoding 20.7 /
+86.2 / 18.6 / 55.0 / 16.5 / 48.3 / 40.9 tok/s and waiting 287 / 297 / 325 /
+338 / 341 / 372 / 437 ms. The 131,072-token cell is one run per binary, not
+two.
+
+What the table says:
+
+* **The yield lends time; it does not steal work.** From 250 to 200 ms the
+  server's own prefill clock moves at most 0.6 % in six of the seven cells, and
+  +0.2 % at 128 K; the loss is entirely the decode rounds the pass runs between
+  groups, which is what it is being paid for. Across the whole ladder (250 to
+  100 ms) that clock moves at most 2.1 %.
+* **A 2,048-token prompt is the cell that bounds the rung.** It is about 650 ms
+  of work in four groups of 512 tokens, so one more round costs 1.5 % of its
+  wall and returns 15 % of decode; at four decoders that cell's decode change
+  has no stable sign (−9 % here, +9 % from 250 to 167 ms in the earlier sweep),
+  so it is not evidence either way. The return grows with prompt size because
+  the yields repeat: 14–22 % at 8 k–32 k and 27 % at 128 K for 3–4.5 %.
+* **The price, stated rather than buried: total progress falls in every cell.**
+  Prompt tokens plus every decoder's tokens per second of wall falls 0.4 %
+  (2,048/4) to 3.7 % (8,192/4), 3.2 % at 32,768/4 and 3.9 % at 128 K (2,301 →
+  2,211). `lost_ms` per decoder is unchanged (327–345 ms per 1,000 prompt
+  tokens at both rungs): the rounds arrive more often, so the same wait is
+  spread over more tokens. This divides the box's time differently at
+  slightly worse than the serial exchange rate; it does not reclaim idle time.
+* **167 ms is where it stops.** That rung takes a 4,096-row pass to the
+  eight-group cap and costs 10.2 % of the served prompt in the 8,192/4-decoder
+  cell and 15.0 % in the 2,048/1-decoder one (−10.7 % at 167 ms in the earlier
+  sweep), against 0.1–4.5 % for 200 ms. Tighter rungs measured earlier cost
+  more: 140 ms −7.1/−10.3 % at 8 k, 125 ms −9.4/−14.3 %, 100 ms
+  −15.7/−20.6 %.
+* **Admission does not move.** Eight resident decoders and a ninth prompt:
+  the prompt queues 17.8–18.3 s at all three rungs and then prefills unsplit
+  at 3,040–3,045 tok/s. The queue is `--sessions`; no cadence change shortens
+  it.
+
+A cached continuation is unaffected: a pass of at most 512 tokens takes the
+`kShortPassDecoderWait` branch, and that wait stays at 250 ms because it spends
+the continuation's own time to first token for decoder progress and no cell here
+measured it.
+
+To revert, set `kTargetDecoderWait` back to 250 ms and delete
+`kShortPassDecoderWait`, whose branch then reads the one constant;
+`sched_policy_test` follows.
+>>>>>>> f7f4bb08 (docs(qwen4exp): record the prefill yield cadence evidence)
+
 ## Deep prompt-row selection, December 20, 2026
 
 `gufo bench -m UD-Q8_K_XL -p 2048 -n 32 -d <depth> -r 1` (tg8 at 128K and

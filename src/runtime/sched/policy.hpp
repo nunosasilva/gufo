@@ -28,7 +28,8 @@ inline constexpr std::size_t kPrefillUnitTokens = 512;
 /// prompts beside one and four decoders: 200 ms costs a served prompt 0-4.5%
 /// of its wall and gives the decoders beside it 14-27% more tokens during the
 /// pass, with the longest wait they see falling 11-25%. The next rung, 167 ms,
-/// costs 10-15% in two measured cells.
+/// costs 10-15% in two measured cells
+/// (docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md).
 inline constexpr std::chrono::milliseconds kTargetDecoderWait{200};
 
 /// The wait for a pass of at most one prefill unit (see `kPrefillUnitTokens`),
