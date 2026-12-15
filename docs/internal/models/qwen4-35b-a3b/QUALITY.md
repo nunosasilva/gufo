@@ -275,12 +275,14 @@ change):
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
 current base is `adb90a36`, and the 41 upstream commits since `720002c8` touch
-the Q8 code, the model extensions and the kernel-resource file below, so the
-pair was taken again on the new base. Both trees were built by the same
-compiler and flags: `origin/main` at `adb90a36` has no `--kv-dtype` option (f16
-is its only storage), while this head at the same base passes `--kv-dtype f16`
-explicitly. The probe dump over `docs/models/qwen4-35b-a3b.md` (1,158 tokens,
-full 248,320-token vocabulary, batch 512) is byte-identical:
+`src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
+`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (not
+`tools/ci/kernel-resources.json`), so the pair was taken again on the new base.
+Both trees were built by the same compiler and flags: `origin/main` at
+`adb90a36` has no `--kv-dtype` option (f16 is its only storage), while this head
+at the same base passes `--kv-dtype f16` explicitly. The probe dump over
+`docs/models/qwen4-35b-a3b.md` (1,158 tokens, full 248,320-token vocabulary,
+batch 512) is byte-identical:
 
 ```
 origin/main adb90a36  sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
@@ -289,12 +291,12 @@ this head             sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f
 
 Greedy server responses at one and eight concurrent requests also match byte
 for byte, token logprobs included, while the batched decode path is active
-(`plan=batched-w8/w7/w5/w3/w2`); the two response JSON files share sha256
-`d2476dde…`. On the previous base the same check also matched (1,522 tokens,
-sha256 `915588a9…` against parent `f8c18ac5`), so the Q8_0 additions leave the
-default storage's output alone on both bases. One prompt at one context,
-teacher-forced, is what these figures are, not a guarantee about every output.
-The 892-token divergence table above and the checkpoint and YaRN runs below
+(`plan=batched-w8/w7/w5/w4/w3/w2`); the two response JSON files share sha256
+`d2476dde…`. On the previous base the same probe dump also matched (1,522
+tokens, sha256 `915588a9…` against parent `f8c18ac5`), so the Q8_0 additions
+leave the default storage's output alone on both bases. One prompt at one
+context, teacher-forced, is what these figures are, not a guarantee about every
+output. The 892-token divergence table above and the checkpoint and YaRN runs below
 predate the rebase onto `adb90a36` and were not retaken; the new-base Q8_0 probe
 over the same 1,158-token prompt agrees on 1,123 of 1,158 next tokens (96.98%)
 at mean full-vocabulary KL 8.623e-3.
