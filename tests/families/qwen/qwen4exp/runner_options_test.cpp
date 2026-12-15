@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/runner.hpp"
 
@@ -354,20 +355,43 @@ void TestKvDtypeOptions() {
           "a refused --kv-dtype must not change the storage");
   }
 
-  // The prompt and chat drivers read TextPromptOptions::provider_options, the
-  // same explicit-option map bench and serve resolve; a value there must
-  // reach the same storage choice.
+  // The prompt and chat drivers resolve TextPromptOptions::provider_options
+  // into the ModelOptions Model::Load receives (LoadQwen4expModel calls this
+  // helper). A value there must reach the loader's storage field.
   {
     gufo::ext::TextPromptOptions prompt_options;
     prompt_options.provider_options["--kv-dtype"] =
         gufo::ext::OptionValue{std::string{"q8_0"}};
-    dtype = qfn::KvDtype::kF16;
+    qfn::ModelOptions model_options;
     error.clear();
-    Check(qfn::ResolveKvDtypeOption(prompt_options.provider_options, &dtype,
-                                    &error),
+    Check(qfn::ResolveQwen4expPromptModelKvDtype(
+              prompt_options.provider_options, &model_options, &error),
           "a prompt --kv-dtype must be accepted");
-    Check(dtype == qfn::KvDtype::kQ8_0 && error.empty(),
-          "a prompt --kv-dtype must choose q8_0");
+    Check(model_options.kv_dtype == qfn::KvDtype::kQ8_0 && error.empty(),
+          "a prompt --kv-dtype must set the loader's storage to q8_0");
+
+    prompt_options.provider_options["--kv-dtype"] =
+        gufo::ext::OptionValue{std::string{"q4_0"}};
+    qfn::ModelOptions refused;
+    refused.kv_dtype = qfn::KvDtype::kQ8_0;
+    error.clear();
+    Check(!qfn::ResolveQwen4expPromptModelKvDtype(
+              prompt_options.provider_options, &refused, &error),
+          "an unknown prompt --kv-dtype must be refused");
+    Check(refused.kv_dtype == qfn::KvDtype::kQ8_0,
+          "a refused prompt --kv-dtype must leave the storage unchanged");
+    Check(!error.empty(),
+          "a refused prompt --kv-dtype must set the option error");
+
+    prompt_options.provider_options.clear();
+    qfn::ModelOptions absent;
+    absent.kv_dtype = qfn::KvDtype::kQ8_0;
+    error.clear();
+    Check(qfn::ResolveQwen4expPromptModelKvDtype(
+              prompt_options.provider_options, &absent, &error),
+          "an absent prompt --kv-dtype must be accepted");
+    Check(absent.kv_dtype == qfn::KvDtype::kF16 && error.empty(),
+          "an absent prompt --kv-dtype must keep f16");
   }
 
   // ParseKvDtype is the parser behind it: same accept set, same refusal.

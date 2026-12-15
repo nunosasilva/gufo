@@ -431,6 +431,13 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
 endif()
 
+if (TARGET gufo AND TARGET gufo_qwen4_35b_a3b_hip AND Python3_EXECUTABLE)
+  add_test(NAME qwen4exp.driver_kv_dtype COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/driver_kv_dtype_test.py $<TARGET_FILE:gufo>)
+  set_tests_properties(qwen4exp.driver_kv_dtype PROPERTIES
+    LABELS "qwen4exp;families;qwen;hip;cli" TIMEOUT 120)
+endif()
+
 if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
   target_compile_definitions(qwen4_35b_a3b_gpu_probe PRIVATE

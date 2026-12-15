@@ -205,27 +205,26 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
     std::cerr << "Unsupported " << name << " chat template: " << error << '\n';
     return nullptr;
   }
-  KvDtype kv_dtype = KvDtype::kF16;
+  models::qwen4exp::ModelOptions model_options{
+      .max_context = kDefaultContext,
+      .mtp_model_path = opt.speculative_backend == "mtp"
+                            ? traits.ResolveMtpPath(reader, opt.model_path,
+                                                    opt.mtp_model_path)
+                            : "",
+      .dflash_model_path =
+          opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
+      .max_draft_tokens = opt.draft_tokens,
+      .vision_model_path = opt.vision_model_path,
+      .traits = &traits,
+      .ops = &ops};
   std::string kv_error;
-  if (!ResolveKvDtypeOption(opt.provider_options, &kv_dtype, &kv_error)) {
+  if (!ResolveQwen4expPromptModelKvDtype(opt.provider_options, &model_options,
+                                         &kv_error)) {
     std::cerr << name << ": " << kv_error << '\n';
     return nullptr;
   }
-  auto model = models::qwen4exp::Model::Load(
-      opt.model_path,
-      {.max_context = kDefaultContext,
-       .mtp_model_path = opt.speculative_backend == "mtp"
-                             ? traits.ResolveMtpPath(reader, opt.model_path,
-                                                     opt.mtp_model_path)
-                             : "",
-       .dflash_model_path =
-           opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
-       .max_draft_tokens = opt.draft_tokens,
-       .vision_model_path = opt.vision_model_path,
-       .traits = &traits,
-       .ops = &ops,
-       .kv_dtype = kv_dtype},
-      &error);
+  auto model =
+      models::qwen4exp::Model::Load(opt.model_path, model_options, &error);
   PrintModelLoadTime(load_start, model != nullptr);
   if (!model)
     std::cerr << name << " load failed: " << error << '\n';

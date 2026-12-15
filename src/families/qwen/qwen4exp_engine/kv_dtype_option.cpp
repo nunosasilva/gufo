@@ -9,6 +9,7 @@
 #include <string>
 
 #include "gufo/ext/options.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/runner.hpp"
 
@@ -27,6 +28,16 @@ bool ResolveKvDtypeOption(
       *error = std::string{"--kv-dtype: "} + e.what();
     return false;
   }
+  return true;
+}
+
+bool ResolveQwen4expPromptModelKvDtype(
+    const ext::ParsedOptions& provider_options, ModelOptions* options,
+    std::string* error) {
+  KvDtype dtype = KvDtype::kF16;
+  if (!ResolveKvDtypeOption(provider_options, &dtype, error))
+    return false;
+  options->kv_dtype = dtype;
   return true;
 }
 
