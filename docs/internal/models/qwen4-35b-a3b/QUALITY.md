@@ -274,33 +274,37 @@ change):
 | max \|Δlogit\| | mean 1.36, max 5.85 |
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
-same probe dump over a 1,522-token prompt, run base first and then on this head,
-with both trees built by the same compiler and the same flags (the head rebuilt
-at its own commit, not a stale binary), is byte-identical:
+current base is `adb90a36`, and the 41 upstream commits since `720002c8` touch
+the Q8 code, the model extensions and the kernel-resource file below, so the
+pair was taken again on the new base. Both trees were built by the same
+compiler and flags: `origin/main` at `adb90a36` has no `--kv-dtype` option (f16
+is its only storage), while this head at the same base passes `--kv-dtype f16`
+explicitly. The probe dump over `docs/models/qwen4-35b-a3b.md` (1,158 tokens,
+full 248,320-token vocabulary, batch 512) is byte-identical:
 
 ```
-parent f8c18ac5  sha256 915588a94a78d93409e562b5bd1c1c5b4f4f98667eca1972c4ca14e295fbd377
-this head        sha256 915588a94a78d93409e562b5bd1c1c5b4f4f98667eca1972c4ca14e295fbd377
+origin/main adb90a36  sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+this head             sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
 ```
 
-The two command lines differ in one respect only, by construction: the parent
-has no `--kv-dtype` (f16 is its only storage), while this head passes
-`--kv-dtype f16` explicitly. So the Q8_0 additions do not move the default
-storage's output, which is also what `if constexpr` everywhere is for. The same
-hash was also measured against the branch's original parent `42ab92b2` before
-the rebase, so the eighteen upstream commits between them (`e298d3fd`'s steering
-vectors, `3a0eeefd`'s serve-side checkpointing, `b2839e97`'s Q6_K row rounding)
-leave this dump alone as well — one prompt, one context, teacher-forced, which
-is what the figures above are, not a guarantee about every output.
+Greedy server responses at one and eight concurrent requests also match byte
+for byte, token logprobs included, while the batched decode path is active
+(`plan=batched-w8/w7/w5/w3/w2`); the two response JSON files share sha256
+`d2476dde…`. On the previous base the same check also matched (1,522 tokens,
+sha256 `915588a9…` against parent `f8c18ac5`), so the Q8_0 additions leave the
+default storage's output alone on both bases. One prompt at one context,
+teacher-forced, is what these figures are, not a guarantee about every output.
+The 892-token divergence table above and the checkpoint and YaRN runs below
+predate the rebase onto `adb90a36` and were not retaken; the new-base Q8_0 probe
+over the same 1,158-token prompt agrees on 1,123 of 1,158 next tokens (96.98%)
+at mean full-vocabulary KL 8.623e-3.
 
 The claim to quote is therefore *this branch's diff leaves the f16 dump alone*,
 which stays true however far `main` moves. Re-take the pair only if a commit
 between the branch's parent and the merge target touches
 `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
 `src/models/qwen38_flash_next`, `tests/families/qwen/qwen4exp` or
-`tools/ci/kernel-resources.json`. After the rebase onto `720002c8` the rule is
-satisfied by construction: the parent *is* the merge target, and the two commits
-that had arrived since `f8c18ac5` (`b7f918d5`, `720002c8`) touch neither path.
+`tools/ci/kernel-resources.json`.
 
 **A checkpoint round trip on the quantized storage**: a q8_0 session with
 `--cache-disk` captures a 280-token prefix; a restarted session on the same
