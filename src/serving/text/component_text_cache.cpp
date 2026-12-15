@@ -4385,8 +4385,9 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   // continue. Reassigning the slot preserves checkpoints that borrow its
   // rows before they go. A frontier a disk write still reads goes last:
   // reassignment would fail that write, and with it the checkpoint that
-  // lets the conversation come back. Within `write_wait` of its capture it
-  // stays: the caller retries once the write has finished.
+  // lets the conversation come back. It stays while the persistence queue
+  // is making piece progress, however old its capture; only a queue that
+  // has made no progress for `write_wait` is stalled enough to reclaim it.
   std::optional<std::size_t> keep;
   struct Candidate {
     Impl::Entry* entry;
@@ -4418,8 +4419,15 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     });
   }
   const auto now = Clock::now();
+  // Age is not progress: a long disk write under load outlives any fixed
+  // capture-age window while publishing normally. A zero wait (decode-state
+  // growth) still drops at once; a queue with no progress for `write_wait`
+  // is stalled, so admission stays bounded even if the disk hangs.
+  const bool progressing = write_wait > std::chrono::milliseconds::zero() &&
+                           impl_->queue &&
+                           now - impl_->queue->LastProgress() < write_wait;
   for (const auto& [entry, writing] : order) {
-    if (writing && (lossless || now - *writing < write_wait)) {
+    if (writing && (lossless || progressing)) {
       ++deferred;
       continue;
     }

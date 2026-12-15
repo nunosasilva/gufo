@@ -655,7 +655,8 @@ std::uint64_t StreamedStore::StartupAllocatorNanoseconds() const {
 void StreamedStore::Write(DiskFileId file, const DiskManifest& manifest,
                           std::span<PersistenceSource> sources,
                           TransferTiming& timing, std::stop_token stop,
-                          const std::function<bool()>& model_idle) {
+                          const std::function<bool()>& model_idle,
+                          const std::function<void()>& progress) {
   CheckStop(stop);
   // Preservation runs independently through slot guards/idle workers. Never
   // hold staging, a transfer stream, filesystem publication locks or a live
@@ -729,6 +730,8 @@ void StreamedStore::Write(DiskFileId file, const DiskManifest& manifest,
                         CheckStop(stop);
                         timing.bytes += piece.size();
                         ++timing.pieces;
+                        if (progress)
+                          progress();
                       },
                       source.alignment_});
   }
@@ -1058,6 +1061,18 @@ struct PersistenceQueue::Impl {
   std::uint64_t sequence{};
   // Advances on every queue event the worker may wait for.
   std::uint64_t generation{};
+  // Steady-clock nanoseconds of the last job submission, job start or
+  // settled piece.
+  std::atomic<std::int64_t> last_progress{
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          Clock::now().time_since_epoch())
+          .count()};
+  void NoteProgress() {
+    last_progress.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            Clock::now().time_since_epoch())
+                            .count(),
+                        std::memory_order_relaxed);
+  }
   std::jthread worker;
   Impl(ResourceLedger& ledger_ref, ResourceReservation reservation,
        StreamedStore& streams, std::size_t depth, std::size_t bytes,
@@ -1163,8 +1178,10 @@ struct PersistenceQueue::Impl {
         };
         while (!stop.stop_requested()) {
           try {
+            NoteProgress();
             store->Write(active->file_, active->manifest_, active->sources_,
-                         timing, stop, idle_or_late);
+                         timing, stop, idle_or_late,
+                         [this] { NoteProgress(); });
             succeeded = true;
             for (auto& source : active->sources_)
               if (source.dependency_) {
@@ -1644,6 +1661,7 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
         source.dependency_->held = true;
     }
     next->submitted_ = ++impl_->sequence;
+    impl_->NoteProgress();
     *slot = std::move(next);
     ++impl_->stats.accepted;
     ++impl_->stats.pending;
@@ -1719,6 +1737,12 @@ bool PersistenceQueue::DiscardPending(CheckpointId id, bool keep_heirs) {
   }
   impl_->Notify([&] { --impl_->discard_callbacks; });
   return true;
+}
+std::chrono::steady_clock::time_point PersistenceQueue::LastProgress()
+    const noexcept {
+  return Clock::time_point(
+      std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(
+          impl_->last_progress.load(std::memory_order_relaxed))));
 }
 std::size_t PersistenceQueue::WritesAhead(CheckpointId id) const {
   std::lock_guard guard(impl_->mutex);

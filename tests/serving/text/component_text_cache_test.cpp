@@ -6186,6 +6186,9 @@ void SharedStateReclaimWaitsForDiskWrites() {
                                            .rows = 8192};
   struct SharedRunner final : Runner {
     std::shared_ptr<Gate> gate = std::make_shared<Gate>();
+    std::chrono::milliseconds piece_delay{};
+    std::shared_ptr<std::atomic<std::size_t>> copies =
+        std::make_shared<std::atomic<std::size_t>>(0);
     mutable std::mutex mutex;
     mutable std::map<const cache::Slot*, std::shared_ptr<mem::StateAccount>>
         accounts;
@@ -6200,12 +6203,16 @@ void SharedStateReclaimWaitsForDiskWrites() {
         cache::ResourceLedger& ledger, std::size_t ram) const override {
       auto resources = Runner::CreateComponentCacheResources(ledger, ram);
       resources->copy_observed_rows =
-          [gate = gate, copy = resources->copy_observed_rows](
-              auto source, auto destination, cache::Stream& stream) {
-            if (!gate->entered.exchange(true)) {
+          [gate = gate, piece_delay = piece_delay, copies = copies,
+           copy = resources->copy_observed_rows](auto source, auto destination,
+                                                 cache::Stream& stream) {
+            copies->fetch_add(1, std::memory_order_relaxed);
+            if (gate && !gate->entered.exchange(true)) {
               gate->reading.release();
               gate->release.acquire();
             }
+            if (piece_delay.count() > 0)
+              std::this_thread::sleep_for(piece_delay);
             return copy(source, destination, stream);
           };
       return resources;
@@ -6324,6 +6331,157 @@ void SharedStateReclaimWaitsForDiskWrites() {
            lease->cached_tokens() == prompt.size());
     auto& state = dynamic_cast<State&>(lease->state());
     assert(runner->adapter->RecurrentHash(state.slot) == hash);
+  }
+  // A progressing disk write outlives a tiny no-progress window: capture age
+  // alone must not reclaim its frontier or lose its checkpoint.
+  {
+    const TemporaryDirectory temp2("gufo-component-shared-state-progress-test");
+    const TextRunnerDiskCacheOptions disk2{.directory = temp2.path().string(),
+                                           .capacity_bytes = 1 << 20,
+                                           .staging_capacity_bytes = 8,
+                                           .min_checkpoint_step_tokens = 1};
+    std::vector<TextRunnerToken> prompt2(5001);
+    std::iota(prompt2.begin(), prompt2.end(), 100000);
+    std::uint64_t hash2;
+    assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+    ledger.SetPromiseCap(7 * kPage);
+    const auto log = CaptureCacheLog([&] {
+      auto runner = std::make_shared<SharedRunner>();
+      runner->gate.reset();
+      runner->piece_delay = std::chrono::milliseconds(1);
+      runner->rows_per_chunk = 64;
+      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      ComponentTextCache cache(runner, 2, 1 << 24, disk2, false, 0, false);
+      assert(cache.shared_state());
+      auto lease = cache.Acquire(prompt2, {}, {}, true, 0, true, true,
+                                 prompt2.size(), nullptr);
+      auto& state = dynamic_cast<State&>(lease->state());
+      const auto account = state.account;
+      assert(account && account->charged_bytes() == 5 * kPage);
+      runner->adapter->Append(state.slot, prompt2, prompt2);
+      hash2 = runner->adapter->RecurrentHash(state.slot);
+      assert(account->OnMap(6 * kPage));
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt2.size(),
+                                       false, SnapshotPurpose::kContinuation,
+                                       prompt2));
+      auto snapshot = lease->Capture();
+      assert(snapshot);
+      assert(lease->PublishSnapshot(prompt2, std::move(snapshot), false) == 0);
+      // The write keeps copying pieces past a 10 ms no-progress window.
+      const auto copied =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (runner->copies->load(std::memory_order_relaxed) == 0 &&
+             std::chrono::steady_clock::now() < copied)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(runner->copies->load(std::memory_order_relaxed) != 0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      const auto pending = cache.PendingPublication(prompt2, {});
+      assert(pending && pending->checkpoint_id);
+      (void)lease->Commit(prompt2, {}, prompt2);
+      lease.reset();
+      assert(account->SetNeed(1000));
+      assert(ledger.ChargeableBytes() == kPage);
+      assert(!cache.ReclaimState(4 * kPage, other, nullptr,
+                                 std::chrono::milliseconds(10)));
+      assert(account->mapped_bytes() == 5 * kPage);
+      assert(ledger.ChargeableBytes() == 2 * kPage);
+      assert(cache.PendingPublication(prompt2, {}, pending->checkpoint_id));
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (cache.PendingPublication(prompt2, {}, pending->checkpoint_id) &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(!cache.PendingPublication(prompt2, {}, pending->checkpoint_id));
+      bool reclaimed = false;
+      while (!(reclaimed =
+                   cache.ReclaimState(7 * kPage, other, nullptr,
+                                      ComponentTextCache::kStateWriteWait)) &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(reclaimed);
+      assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
+      assert(ledger.ChargeableBytes() == 7 * kPage);
+    });
+    assert(LogLines(log, "dropped_writes=1").empty());
+    assert(LogLines(log, "event=persistence_incomplete").empty());
+    assert(ledger.ChargedBytes() == 0);
+    ledger.SetPromiseCap(0);
+    {
+      auto runner = std::make_shared<Runner>();
+      runner->rows_per_chunk = 64;
+      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      ComponentTextCache cache(runner, 1, 1 << 24, disk2);
+      auto lease = cache.Acquire(prompt2, {}, {}, true, 0, true);
+      assert(lease->restored_from_disk() &&
+             lease->cached_tokens() == prompt2.size());
+      auto& state = dynamic_cast<State&>(lease->state());
+      assert(runner->adapter->RecurrentHash(state.slot) == hash2);
+    }
+  }
+  // A stalled write is still reclaimed once the no-progress window passes,
+  // and its failure leaves the entry and ledger consistent.
+  {
+    const TemporaryDirectory temp3("gufo-component-shared-state-stall-test");
+    const TextRunnerDiskCacheOptions disk3{.directory = temp3.path().string(),
+                                           .capacity_bytes = 1 << 20,
+                                           .staging_capacity_bytes = 8,
+                                           .min_checkpoint_step_tokens = 1};
+    std::vector<TextRunnerToken> prompt3(5001);
+    std::iota(prompt3.begin(), prompt3.end(), 200000);
+    assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+    ledger.SetPromiseCap(7 * kPage);
+    std::uint64_t checkpoint{};
+    const auto log = CaptureCacheLog([&] {
+      auto runner = std::make_shared<SharedRunner>();
+      runner->rows_per_chunk = 64;
+      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      ComponentTextCache cache(runner, 2, 1 << 24, disk3, false, 0, false);
+      assert(cache.shared_state());
+      auto lease = cache.Acquire(prompt3, {}, {}, true, 0, true, true,
+                                 prompt3.size(), nullptr);
+      auto& state = dynamic_cast<State&>(lease->state());
+      const auto account = state.account;
+      assert(account && account->charged_bytes() == 5 * kPage);
+      runner->adapter->Append(state.slot, prompt3, prompt3);
+      assert(account->OnMap(6 * kPage));
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt3.size(),
+                                       false, SnapshotPurpose::kContinuation,
+                                       prompt3));
+      auto snapshot = lease->Capture();
+      assert(snapshot);
+      assert(lease->PublishSnapshot(prompt3, std::move(snapshot), false) == 0);
+      // Held inside the first piece: no piece settles, so no progress.
+      assert(runner->gate->reading.try_acquire_for(std::chrono::seconds(5)));
+      const auto pending = cache.PendingPublication(prompt3, {});
+      assert(pending && pending->checkpoint_id);
+      checkpoint = pending->checkpoint_id;
+      (void)lease->Commit(prompt3, {}, prompt3);
+      lease.reset();
+      assert(account->SetNeed(1000));
+      assert(ledger.ChargeableBytes() == kPage);
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      // Free the in-flight piece only after retire has reached its reader
+      // wait, so the piece drains and the next pin fails cleanly.
+      auto reclaim = std::async(std::launch::async, [&] {
+        return cache.ReclaimState(4 * kPage, other, nullptr,
+                                  std::chrono::milliseconds(10));
+      });
+      assert(reclaim.wait_for(std::chrono::milliseconds(500)) ==
+             std::future_status::timeout);
+      runner->gate->release.release();
+      assert(reclaim.get());
+      assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
+      assert(ledger.ChargeableBytes() == 7 * kPage);
+    });
+    assert(LogLines(log, "dropped_writes=1").size() == 1);
+    const auto incomplete =
+        LogLines(log, "event=persistence_incomplete checkpoint_id=" +
+                          std::to_string(checkpoint) +
+                          " tokens=" + std::to_string(prompt3.size()));
+    assert(incomplete.size() == 1);
+    assert(incomplete.front().find("reason=retired") == std::string::npos);
+    assert(ledger.ChargedBytes() == 0);
+    ledger.SetPromiseCap(0);
   }
 }
 // A runner whose capture allocations or streams can be refused on demand, to
