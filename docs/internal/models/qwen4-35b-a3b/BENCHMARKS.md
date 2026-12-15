@@ -290,36 +290,39 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 ## Q8_0 K/V cache
 
 Re-measured on `adb90a36` on December 15, 2026 on this host (Ryzen AI MAX+ 392,
-gfx1151, 64 GB), platform profile `performance`, UD-Q4_K_XL, two
-`gufo bench -p 2048 -n 64 -d 0,200000 -r 2` runs per storage (four repetitions);
-means and standard deviations over those four runs.
+gfx1151, 64 GB), platform profile `performance`, UD-Q4_K_XL, three
+`gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
+`-d 0`, one `-d 200000` — so each cell is four repetitions; means and standard
+deviations over those four runs.
 
 | Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 3,596 ± 68 | 3,522 ± 24 (−2.0%) | 61.3 ± 1.1 | 60.6 ± 1.1 (−1.2%) |
-| 200,000 | 2,844 ± 38 | 2,652 ± 6 (−6.7%) | 55.0 ± 2.3 | 55.9 ± 0.7 (+1.7%) |
+| 0 | 3,596 ± 68 | 3,522 ± 24 (−2.0%) | 61.3 ± 1.1 | 60.5 ± 1.1 (−1.3%) |
+| 200,000 | 2,844 ± 38 | 2,652 ± 6 (−6.7%) | 54.9 ± 2.3 | 55.9 ± 0.7 (+1.7%) |
 
-The shallow decode cost reproduces at about 1% (`60.6` against `61.3`), below
-the 2.0% prefill loss there. At 200,000 tokens the four q8_0 runs read 54.9,
-56.1, 56.2 and 56.3 tok/s against f16's 52.1, 54.0, 56.6 and 57.1, so the
-ranges overlap and the earlier 2–3% decode loss did not reproduce on this
-base. The mechanism is still the same per-key-tile staging described below: a
-deeper context reads more tiles, though the indexer's extent bounds how many a
-decode step reads, so any loss stays small beside the prefill cost. In the
-prefill column the sign reproduces across pairs: the 200,000-token q8_0 runs
-read 2,645 to 2,659 tok/s against f16's 2,801 to 2,878, so quote its magnitude
-as −6 to −8% rather than exactly −6.7%. Two things cost this, and their sizes
-differ with depth. At a wide batch the f16 run keeps the fused
-`AttentionF16Gemm` (projection, norm and RoPE in one WMMA launch) and q8_0
-takes `Dense + PrepareAttention`, because that epilogue cannot quantize in
-place: a roughly constant per-token cost, which is what the shallow cell shows.
-At depth a second, per-key-tile cost adds to it: staging a quantized tile is an
-8-byte load plus its scale, one conversion to half per value and one packed
-half2 multiply per pair, where f16 copies one 16-byte `uint4`; a deep prefill
-walks every key of the context for every query tile. That is why the penalty
+The shallow q8_0 decode mean is 1.3% lower (`60.5` against `61.3`), below the
+2.0% prefill loss there, but the four-run ranges overlap (f16 60.2–62.3,
+q8_0 59.4–61.5), so no shallow decode loss is established either. At 200,000
+tokens the four q8_0 runs read 54.9, 56.1, 56.2 and 56.3 tok/s against f16's
+52.1, 54.0, 56.6 and 57.1, so those ranges overlap too and the earlier 2–3%
+decode loss did not reproduce on this base. The mechanism is still the same
+per-key-tile staging described below: a deeper context reads more tiles, though
+the indexer's extent bounds how many a decode step reads, so any loss stays
+small beside the prefill cost. In the prefill column the sign reproduces
+across pairs: the 200,000-token q8_0 runs read 2,645 to 2,659 tok/s against
+f16's 2,801 to 2,878, so quote its magnitude as −6 to −8% rather than exactly
+−6.7%. Two things cost this, and their sizes differ with depth. At a wide
+batch the f16 run keeps the fused `AttentionF16Gemm` (projection, norm and
+RoPE in one WMMA launch) and q8_0 takes `Dense + PrepareAttention`, because
+that epilogue cannot quantize in place: a roughly constant per-token cost,
+which the shallow cell's lower q8_0 mean is consistent with. At depth a second,
+per-key-tile cost adds to it: staging a quantized tile is an 8-byte load plus
+its scale, one conversion to half per value and one packed half2 multiply per
+pair, where f16 copies one 16-byte `uint4`; a deep prefill walks every key of
+the context for every query tile. That is why the penalty
 grows with context, and why decode's loss stays small until the context is
 deep: the indexer caps how many tiles a decode step reads, and a deeper context
-reads more of them (the f16 column moves from 61.3 to 55.0 over 200,000
+reads more of them (the f16 column moves from 61.3 to 54.9 over 200,000
 tokens). **The storage is a memory trade that costs prefill and can cost a
 little decode, not a speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
 --report` gives 0 B of scratch for all five families, the same as their f16
@@ -338,14 +341,15 @@ all sessions warmed first:
 | 4 | 34.4 | 137.5 | 34.2 | 136.7 |
 | 8 | 24.3 | 194.1 | 23.9 | 191.4 |
 
-Measured on the same head (parent `f8c18ac5`), so the eight-user row is the cell
-that exercises `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
+Measured before the rebase onto `adb90a36` (head with parent `f8c18ac5`) and
+not retaken, so the eight-user row is the cell that exercises
+`AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
-the single-session result above. The spread is
-larger than the differences: the same f16 two-user cell read 86.4 in the previous
-run of this script and 90.7 here, a 5% swing with no code change on that path, so
-no cell here separates the two storages and the 200,000-token single-session
-column above is the one to read.
+the single-session means above. The spread is larger than the differences: the
+same f16 two-user cell read 86.4 in the previous run of this script and 90.7
+here, a 5% swing with no code change on that path, so no cell here separates
+the two storages and the 200,000-token single-session column above is the one
+to read.
 
 **One sharing loss to know about**: the shared cache only lends a peer's mapped
 pages to a component whose row divides a 2 MiB page (`kPageBytes % row_bytes ==
