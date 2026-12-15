@@ -4441,11 +4441,9 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   }
   // 2. Idle sessions' live frontiers, cheapest to lose first (the order
   // cold admission takes slots in), never the frontier this prompt would
-  // continue. Reassigning the slot preserves checkpoints that borrow its
-  // rows before they go. A frontier a disk write still reads goes last:
-  // reassignment would fail that write, and with it the checkpoint that
-  // lets the conversation come back. Within `write_wait` of its capture it
-  // stays: the caller retries once the write has finished.
+  // continue. Reassigning preserves borrowed checkpoints; a frontier a disk
+  // write still reads goes last and stays while the queue makes piece
+  // progress, not capture age; a zero wait or write_wait stall drops it.
   std::optional<std::size_t> keep;
   struct Candidate {
     Impl::Entry* entry;
@@ -4477,8 +4475,10 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     });
   }
   const auto now = Clock::now();
+  const bool progressing = write_wait.count() > 0 && impl_->queue &&
+                           now - impl_->queue->LastProgress() < write_wait;
   for (const auto& [entry, writing] : order) {
-    if (writing && (lossless || now - *writing < write_wait)) {
+    if (writing && (lossless || progressing)) {
       ++deferred;
       continue;
     }
