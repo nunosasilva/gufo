@@ -224,20 +224,22 @@ public:
   // work units). Returns whether `bytes` can be charged now.
   //
   // A frontier that a disk write still reads in place goes last, and stays
-  // while the write is younger than `write_wait`: dropping it would fail
-  // the write. Admission waits for such writes (kStateWriteWait); a running
-  // request's decode does not wait. `lossless` skips such frontiers
-  // whatever their age, so no write is waited for or dropped.
+  // while the persistence queue is making piece progress: dropping it would
+  // fail the write. A queue with no progress for `write_wait` is stalled and
+  // its frontier is reclaimed, so admission stays live; admission passes
+  // kStateWriteWait, a running request's decode passes zero and does not
+  // wait. `lossless` skips such frontiers whatever their progress, so no
+  // write is waited for or dropped.
   [[nodiscard]] bool ReclaimState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
       std::chrono::milliseconds write_wait = {}, bool reuse = true,
       std::size_t stable = static_cast<std::size_t>(-1), bool lossless = false);
-  // How long admission keeps an idle frontier for a disk write that reads
-  // it, from the write's capture. Writes queue one after another and share
-  // the disk with restores: three queued 1.9 GB Flash-Next frontiers beside
-  // five disk restores took 15 s. Losing one costs its whole prefill when
-  // the conversation returns (40 s at 66K tokens).
+  // How long admission keeps an idle frontier whose disk write reads it in
+  // place while the persistence queue makes no piece progress: a stalled
+  // write is reclaimed after this, a progressing one is kept until it
+  // publishes. Losing one costs its whole prefill when the conversation
+  // returns (40 s at 66K tokens).
   static constexpr std::chrono::milliseconds kStateWriteWait{30000};
   // Host memory pressure from other processes (#932). When `sample` leaves
   // MemAvailable short of the host reserve (ext::HostReserveShortfallBytes),
