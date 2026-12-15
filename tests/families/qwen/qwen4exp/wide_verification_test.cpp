@@ -601,13 +601,14 @@ void DecodeGraphChecks(const Executor& exec) {
 }
 
 /// The Q8_0 checkpoint path. `WalkSnapshot` sizes each plane from the
-/// payload's own storage, `CopyNativeKeys` derives its row width from the same
-/// enum, and the header's `kv_dtype` plus the layout version keep the two
-/// storages apart -- none of which any CPU test can reach, and a wrong row
-/// width mis-sizes every checkpoint silently. The subject is a real q8_0
-/// executor: its payload must be exactly `2 * attention layers * position *
-/// (1024 - 544)` bytes smaller than the f16 one, must carry the storage tag,
-/// must restore byte for byte, and must never load across storages.
+/// payload's own storage and the header's `kv_dtype` plus the layout version
+/// keep the two storages apart -- neither of which any CPU test can reach, and
+/// a wrong row width mis-sizes every checkpoint silently. The subject is a
+/// real q8_0 executor: its payload must be exactly `2 * attention layers *
+/// position * (1024 - 544)` bytes smaller than the f16 one, must carry the
+/// storage tag, must restore byte for byte, and must never load across
+/// storages. The YaRN re-rotation path (`CopyNativeKeys`) reads the same
+/// `KvRowBytes` helper but is not exercised here.
 void KvSnapshotChecks(const Executor& f16_source,
                       const rocm::DeviceModel& model, qfn::NgramTable* ngram) {
   const auto& c = f16_source.config();
@@ -716,9 +717,9 @@ void KvSnapshotChecks(const Executor& f16_source,
     std::string refusal;
     if (exec.RestoreSnapshot(*session, payload, &info, &refusal))
       Throw("kv snapshot cross-storage", std::string{what} + " was accepted");
-    if (refusal.empty())
+    if (refusal.find("another model geometry") == std::string::npos)
       Throw("kv snapshot cross-storage",
-            std::string{what} + " failed silently");
+            std::string{what} + " failed with an unexpected error: " + refusal);
   };
   refuses(*q8, kContext, f16_payload, "an f16 payload into a q8_0 executor");
   refuses(*f16, kContext, q8_payload, "a q8_0 payload into an f16 executor");
