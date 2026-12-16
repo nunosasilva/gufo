@@ -44,13 +44,13 @@ To accept images, add `--mmproj <path>` with the image projector path that
 
 Memory grows with the context in use: about 22.7 KiB per token, K/V rows and
 indexer pools, with the default f16 storage and the built-in predictor. Gufo
-reserves the configured capacity when it starts. `--kv-dtype q8_0` stores the
-ten full-attention layers' K/V rows as Q8_0 instead, taking 13.3 KiB per token;
-the predictor's own rows and the indexer's pools stay f16. It is a memory trade
-rather than a speedup: prompt processing is 3–6% slower and decode changes
-little. The two storages cannot share checkpoints. As of December 2026, on a
-1,158-token prompt Q8_0 chooses the default storage's next token 96.63% of the
-time.
+reserves the configured capacity when it starts. `--kv-dtype q8_0` or
+`--kv-dtype q6_0` stores the ten full-attention layers' K/V rows as Q8_0 or
+Q6_0 instead, taking 13.3 or 10.8 KiB per token; the predictor's own rows and
+the indexer's pools stay f16. They are memory trades rather than speedups:
+prompt processing is 3–6% slower with Q8_0 and decode changes little. The three
+storages cannot share checkpoints. As of December 2026, on a 1,158-token prompt
+Q8_0 chooses the default storage's next token 96.63% of the time.
 
 ## Thinking
 
