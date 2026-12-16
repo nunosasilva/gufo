@@ -314,14 +314,14 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
-  if (options.kv_dtype == KvDtype::kQ8_0 &&
-      (!models::qwen4exp::KvQ8able(c.AttentionKvDim()) ||
-       !models::qwen4exp::KvQ8Geometry(c.head_dim, c.rotary_dim))) {
+  if (options.kv_dtype != KvDtype::kF16 &&
+      (!models::qwen4exp::KvQuantizable(c.AttentionKvDim()) ||
+       !models::qwen4exp::KvQuantGeometry(c.head_dim, c.rotary_dim))) {
     if (error_msg != nullptr)
       *error_msg =
-          "Q8_0 K/V storage needs whole 32-value blocks per KV head "
-          "(head_dim a multiple of 32 and at most 256) and a rotary width of "
-          "at least 64";
+          "quantized K/V storage (q8_0 or q6_0) needs whole 32-value blocks "
+          "per KV head (head_dim a multiple of 32 and at most 256) and a "
+          "rotary width of at least 64";
     return nullptr;
   }
   rocm::Executor::Options exec;

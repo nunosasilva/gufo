@@ -2,6 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -26,26 +29,29 @@ static_assert(qfn::DecodeConcurrencyForSessions(
                   std::numeric_limits<std::size_t>::max()) == 8);
 
 // The row geometry the kernels are written against (kv_layout.hpp): a row is
-// one fp16 scale per 32 values plus one byte each, so 512 values are 544 bytes
-// against f16's 1,024, and the layout version keeps the two apart on disk.
+// one fp16 scale per 32 values plus codes, so 512 values are 544 B as Q8_0
+// and 416 B as Q6_0 against f16's 1,024, and the layout versions keep all
+// three apart on disk.
 static_assert(qfn::KvRowBytes(512, qfn::KvDtype::kQ8_0) == 544);
+static_assert(qfn::KvRowBytes(512, qfn::KvDtype::kQ6_0) == 416);
 static_assert(qfn::KvRowBytes(512, qfn::KvDtype::kF16) == 1024);
 static_assert(qfn::KvLayoutVersion(qfn::KvDtype::kQ8_0) == 2);
+static_assert(qfn::KvLayoutVersion(qfn::KvDtype::kQ6_0) == 3);
 static_assert(qfn::KvLayoutVersion(qfn::KvDtype::kF16) == 1);
-static_assert(qfn::KvQ8able(512));
-static_assert(!qfn::KvQ8able(0));
-static_assert(!qfn::KvQ8able(48));
+static_assert(qfn::KvQuantizable(512));
+static_assert(!qfn::KvQuantizable(0));
+static_assert(!qfn::KvQuantizable(48));
 
 // The two geometry rejections the engines rely on, each at both entry points
 // (Model::Load and DeclareSessionState): the supported geometry passes, and a
 // head that is not whole blocks, a head wider than the kernels stage, and a
 // rotary width below one warp of pairs are all refused. A regression here is a
 // wrong-scale write or a zero-wave launch, so these are compile-time.
-static_assert(qfn::KvQ8Geometry(256, 64));
-static_assert(!qfn::KvQ8Geometry(200, 64));  // head is not whole 32-blocks
-static_assert(!qfn::KvQ8Geometry(512, 64));  // head wider than the staging
-static_assert(!qfn::KvQ8Geometry(256, 32));  // fewer pairs than a warp
-static_assert(!qfn::KvQ8Geometry(256, 0));   // no rotation at all
+static_assert(qfn::KvQuantGeometry(256, 64));
+static_assert(!qfn::KvQuantGeometry(200, 64));  // head is not whole 32-blocks
+static_assert(!qfn::KvQuantGeometry(512, 64));  // head wider than the staging
+static_assert(!qfn::KvQuantGeometry(256, 32));  // fewer pairs than a warp
+static_assert(!qfn::KvQuantGeometry(256, 0));   // no rotation at all
 
 namespace {
 
@@ -87,6 +93,24 @@ mem::SessionFit::Kind MainFitKind(std::size_t sessions,
     return mem::SessionFit::Kind::kRefused;
   return mem::SessionFit::Kind::kShared;
 }
+
+void CheckOptionsHelp() {
+  for (const char* rel : {"src/models/qwen4_35b_a3b/extension.json",
+                          "src/models/qwen38_flash_next/extension.json"}) {
+    const auto path = std::filesystem::path(QWEN4EXP_SOURCE_DIR) / rel;
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    Check(!text.empty(), "the model extension manifest must be readable");
+    Check(text.find("\"--kv-dtype\"") != std::string::npos,
+          "the extension manifest must declare --kv-dtype");
+    Check(text.find("q8_0") != std::string::npos &&
+              text.find("q6_0") != std::string::npos &&
+              text.find("f16") != std::string::npos,
+          "the --kv-dtype help must list f16, q8_0 and q6_0");
+  }
+}
+
 
 // Pinned logit rows must never cost a session or a wide copy.
 void TestSelectSessionRows() {
@@ -322,14 +346,16 @@ void TestKvDtypeOptions() {
         "an absent --kv-dtype must be accepted");
   Check(dtype == qfn::KvDtype::kF16, "an absent --kv-dtype must keep f16");
 
-  // Both spellings resolve, and an explicit f16 opts out of a q8_0 default.
+  // Every spelling resolves, and an explicit f16 opts out of a quantized
+  // default.
   for (const auto& [value, want] :
        {std::pair{std::string{"q8_0"}, qfn::KvDtype::kQ8_0},
+        std::pair{std::string{"q6_0"}, qfn::KvDtype::kQ6_0},
         std::pair{std::string{"f16"}, qfn::KvDtype::kF16}}) {
     Options options;
     options["--kv-dtype"] = gufo::ext::OptionValue{value};
     dtype =
-        want == qfn::KvDtype::kQ8_0 ? qfn::KvDtype::kF16 : qfn::KvDtype::kQ8_0;
+        want == qfn::KvDtype::kF16 ? qfn::KvDtype::kQ8_0 : qfn::KvDtype::kF16;
     error.clear();
     Check(qfn::ResolveKvDtypeOption(options, &dtype, &error),
           "--kv-dtype as declared must be accepted");
@@ -349,7 +375,8 @@ void TestKvDtypeOptions() {
     Check(error.find("q4_0") != std::string::npos,
           "the error must name the rejected value");
     Check(error.find("f16") != std::string::npos &&
-              error.find("q8_0") != std::string::npos,
+              error.find("q8_0") != std::string::npos &&
+              error.find("q6_0") != std::string::npos,
           "the error must list the accepted values");
     Check(dtype == qfn::KvDtype::kF16,
           "a refused --kv-dtype must not change the storage");
@@ -399,15 +426,19 @@ void TestKvDtypeOptions() {
         "ParseKvDtype must accept f16");
   Check(qfn::ParseKvDtype("q8_0") == qfn::KvDtype::kQ8_0,
         "ParseKvDtype must accept q8_0");
-  for (const std::string_view bad : {"", "F16", "q8", "q8_1", "q4_0"}) {
+  Check(qfn::ParseKvDtype("q6_0") == qfn::KvDtype::kQ6_0,
+        "ParseKvDtype must accept q6_0");
+  for (const std::string_view bad : {"", "F16", "q8", "q8_1", "q6", "q4_0"}) {
     bool threw = false;
     try {
       (void)qfn::ParseKvDtype(bad);
     } catch (const std::invalid_argument&) {
       threw = true;
     }
-    Check(threw, "ParseKvDtype must refuse every spelling but f16 and q8_0");
+    Check(threw,
+          "ParseKvDtype must refuse every spelling but f16, q8_0 and q6_0");
   }
+  CheckOptionsHelp();
 }
 
 }  // namespace

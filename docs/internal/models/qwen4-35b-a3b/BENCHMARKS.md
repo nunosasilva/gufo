@@ -688,7 +688,6 @@ measured it.
 To revert, set `kTargetDecoderWait` back to 250 ms and delete
 `kShortPassDecoderWait`, whose branch then reads the one constant;
 `sched_policy_test` follows.
->>>>>>> f7f4bb08 (docs(qwen4exp): record the prefill yield cadence evidence)
 
 ## Deep prompt-row selection, December 20, 2026
 

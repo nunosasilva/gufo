@@ -748,9 +748,9 @@ struct RawIndexerKeys {
 };
 
 /// Unpacks a stacked Q/gate/K/V projection, normalizes and rotates Q/K,
-/// and writes the trunk K/V caches (f16 or Q8_0, kv_dtype). With keys.ring,
-/// also stores the raw indexer keys (one to eight decode rows). Returns false
-/// for unsupported shapes or an unsupported Q8 geometry.
+/// and writes the trunk K/V caches (f16, Q8_0 or Q6_0, kv_dtype). With
+/// keys.ring, also stores the raw indexer keys (one to eight decode rows).
+/// Returns false for unsupported shapes or an unsupported quantized geometry.
 /// With zero query heads, packed contains only K/V and q/gate may be null.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
 bool PrepareAttention(const float* packed, std::uint32_t stride,
@@ -782,8 +782,8 @@ void Rope(float* x, std::uint32_t n_tokens, std::uint32_t heads,
 /// silently pick a storage.
 ///
 /// Stores f32 rows into the K/V cache at positions start_pos + t:
-/// cache[(start_pos + t)][row_dim]. `kv_dtype` is 0 for f16 rows and 1 for
-/// Q8_0 rows (kv_layout.hpp), which quantize in place.
+/// cache[(start_pos + t)][row_dim]. `kv_dtype` is 0 for f16 rows, 1 for Q8_0
+/// and 2 for Q6_0 rows (kv_layout.hpp), which quantize in place.
 void StoreKv(const float* src, void* cache, std::uint32_t n_tokens,
              std::uint32_t row_dim, const std::uint32_t* start_pos,
              hipStream_t stream, int kv_dtype);
@@ -948,7 +948,8 @@ struct AttentionBatchTable {
 /// results do not depend on the rest of the batch. Unscaled rotary without
 /// vision positions only. PrepareAttentionBatch returns false (nothing
 /// launched) for geometries PrepareAttention would refuse, including an
-/// unsupported Q8_0 geometry when `kv_dtype` selects Q8_0 rows. `kv_dtype`
+/// unsupported quantized geometry when `kv_dtype` selects Q8_0/Q6_0 rows.
+/// `kv_dtype`
 /// is required on both batch K/V wrappers for the same reason as on `StoreKv`:
 /// none of them may silently assume f16 rows.
 bool PrepareAttentionBatch(const float* packed, std::uint32_t stride,
@@ -985,7 +986,8 @@ void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
 /// Attention with split partials and compacted lists for each row against
 /// its session's caches (the decode route of Attention). A null `mask`
 /// sweeps every row densely, as Attention does before the token budget.
-/// `kv_dtype` selects the K/V row layout of every session in `table`.
+/// `kv_dtype` selects the K/V row layout (f16/Q8_0/Q6_0) of every session
+/// in `table`.
 void AttentionBatch(const float* q, const std::uint32_t* mask,
                     std::uint32_t mask_words, float* out, float* partials,
                     std::uint32_t splits, std::uint32_t n_rows,

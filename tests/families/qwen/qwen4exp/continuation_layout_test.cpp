@@ -114,58 +114,83 @@ void Check(bool mtp) {
   Require(layout.PrivateBytes() - no_ple_layout.PrivateBytes() == 368640,
           "PLE history inventory is incorrect");
 }
-/// A Q8_0 session stores each of its 512-value K/V rows in 544 B instead of
-/// 1,024, tags those components `layout_version` 2, and leaves everything else
-/// -- the predictor's rows, the indexer's pools, every private buffer --
-/// exactly as the f16 layout had it.
+/// A quantized session stores each of its 512-value K/V rows narrower than
+/// 1,024 B (Q8_0: 544 B, version 2; Q6_0: 416 B, version 3), and leaves
+/// everything else -- the predictor's rows, the indexer's pools, every private
+/// buffer -- exactly as the f16 layout had it.
 void CheckKvStorage() {
   const auto c = ProductionGeometry();
   constexpr std::uint32_t kAttention = 48 / 4;  // full_attention_interval
-  for (const auto mtp : {false, true}) {
-    const qfn::ContinuationLayout f16(c, mtp, 100000, 8);
-    const qfn::ContinuationLayout q8(c, mtp, 100000, 8, 0, 1,
-                                     qfn::KvDtype::kQ8_0);
-    Require(f16.Components().size() == q8.Components().size(),
-            "the storage changed the component inventory");
-    Require(f16.PrivateBytes() == q8.PrivateBytes(),
-            "the storage changed the private byte claim");
-    const auto f16_rows =
-        f16.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
-    const auto q8_rows =
-        q8.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
-    Require(f16_rows - q8_rows == std::size_t{32768} * kAttention * 2 * 480,
-            "a Q8_0 token did not save 480 B per K/V row: f16=" +
-                std::to_string(f16_rows) + " q8=" + std::to_string(q8_rows) +
-                " diff=" + std::to_string(f16_rows - q8_rows) + " expected=" +
-                std::to_string(std::size_t{32768} * kAttention * 2 * 480));
-    for (std::size_t i = 0; i < f16.Components().size(); ++i) {
-      const auto& a = f16.Components()[i];
-      const auto& b = q8.Components()[i];
-      const bool trunk = a.part == qfn::ContinuationPart::kKey ||
-                         a.part == qfn::ContinuationPart::kValue;
-      const bool draft = a.part == qfn::ContinuationPart::kDraftKey ||
-                         a.part == qfn::ContinuationPart::kDraftValue;
-      Require(a.descriptor.kind == b.descriptor.kind,
-              "the storage changed a component's kind");
-      if (draft) {
-        Require(a.descriptor.row_bytes == b.descriptor.row_bytes &&
-                    a.descriptor.layout_version == b.descriptor.layout_version,
-                "the predictor's rows changed with the trunk's storage");
-      } else if (trunk) {
-        Require(a.descriptor.row_bytes == 1024 && b.descriptor.row_bytes == 544,
-                "a K/V component kept the wrong row width");
-        Require(a.descriptor.layout_version == 1 &&
-                    b.descriptor.layout_version == 2,
-                "K/V layout versions do not separate the two storages");
-      } else {
-        Require(a.descriptor.row_bytes == b.descriptor.row_bytes &&
-                    a.descriptor.layout_version == b.descriptor.layout_version,
-                "the storage changed a component that stores no K/V row");
+  struct Storage {
+    qfn::KvDtype dtype;
+    std::size_t row;
+    std::size_t saved;
+    std::uint32_t version;
+  };
+  for (const Storage& storage : {Storage{qfn::KvDtype::kQ6_0, 416, 608, 3},
+                                 Storage{qfn::KvDtype::kQ8_0, 544, 480, 2}}) {
+    for (const auto mtp : {false, true}) {
+      const qfn::ContinuationLayout f16(c, mtp, 100000, 8);
+      const qfn::ContinuationLayout q(c, mtp, 100000, 8, 0, 1, storage.dtype);
+      Require(f16.Components().size() == q.Components().size(),
+              "the storage changed the component inventory");
+      Require(f16.PrivateBytes() == q.PrivateBytes(),
+              "the storage changed the private byte claim");
+      const auto f16_rows =
+          f16.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
+      const auto q_rows =
+          q.RowBytes(32768, mtp ? 32767 : 0, 8192, mtp ? 8191 : 0);
+      const auto expected = std::size_t{32768} * kAttention * 2 * storage.saved;
+      Require(f16_rows - q_rows == expected,
+              "a quantized token did not save the expected K/V row bytes: "
+              "f16=" +
+                  std::to_string(f16_rows) + " q=" + std::to_string(q_rows) +
+                  " diff=" + std::to_string(f16_rows - q_rows) +
+                  " expected=" + std::to_string(expected));
+      for (std::size_t i = 0; i < f16.Components().size(); ++i) {
+        const auto& a = f16.Components()[i];
+        const auto& b = q.Components()[i];
+        const bool trunk = a.part == qfn::ContinuationPart::kKey ||
+                           a.part == qfn::ContinuationPart::kValue;
+        const bool draft = a.part == qfn::ContinuationPart::kDraftKey ||
+                           a.part == qfn::ContinuationPart::kDraftValue;
+        Require(a.descriptor.kind == b.descriptor.kind,
+                "the storage changed a component's kind");
+        if (draft) {
+          Require(
+              a.descriptor.row_bytes == b.descriptor.row_bytes &&
+                  a.descriptor.layout_version == b.descriptor.layout_version,
+              "the predictor's rows changed with the trunk's storage");
+        } else if (trunk) {
+          Require(a.descriptor.row_bytes == 1024 &&
+                      b.descriptor.row_bytes == storage.row,
+                  "a K/V component kept the wrong row width");
+          Require(a.descriptor.layout_version == 1 &&
+                      b.descriptor.layout_version == storage.version,
+                  "K/V layout versions do not separate the storages");
+        } else {
+          Require(
+              a.descriptor.row_bytes == b.descriptor.row_bytes &&
+                  a.descriptor.layout_version == b.descriptor.layout_version,
+              "the storage changed a component that stores no K/V row");
+        }
       }
     }
-    Require(qfn::KvRowBytes(512, qfn::KvDtype::kQ8_0) == 544 &&
-                qfn::KvRowBytes(512, qfn::KvDtype::kF16) == 1024,
-            "the row width of a 512-value plane is wrong");
+  }
+  Require(qfn::KvRowBytes(512, qfn::KvDtype::kQ8_0) == 544 &&
+              qfn::KvRowBytes(512, qfn::KvDtype::kQ6_0) == 416 &&
+              qfn::KvRowBytes(512, qfn::KvDtype::kF16) == 1024,
+          "the row width of a 512-value plane is wrong");
+  const qfn::ContinuationLayout half_q6(c, true, 100000, 8, 0, 2,
+                                        qfn::KvDtype::kQ6_0);
+  for (const auto& component : half_q6.Components()) {
+    if (component.part == qfn::ContinuationPart::kKey ||
+        component.part == qfn::ContinuationPart::kValue) {
+      Require(component.descriptor.row_bytes == 208 &&
+                  component.descriptor.layout_version == 3,
+              "a TP=2 Q6_0 rank kept a whole-row width or wrong version");
+      break;
+    }
   }
 }
 

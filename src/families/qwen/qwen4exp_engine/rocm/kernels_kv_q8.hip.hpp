@@ -133,10 +133,5 @@ __device__ __forceinline__ void KvQ8StoreValues(const float* src,
   }
 }
 
-/// Bytes of one K or V row of `kv_dim` values in a `kQ8` cache.
-constexpr std::size_t KvRowBytesOf(std::uint32_t kv_dim, bool kQ8) {
-  return KvRowBytes(kv_dim, kQ8 ? KvDtype::kQ8_0 : KvDtype::kF16);
-}
-
 }  // namespace kv_q8_detail
 }  // namespace gufo::models::qwen4exp::rocm

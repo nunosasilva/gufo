@@ -1366,9 +1366,9 @@ struct SnapshotHeader {
   float rope_beta_fast;
   float rope_beta_slow;
   std::array<std::int32_t, Config::kMaxPleNgram - 1> ngram_prev;
-  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0. It sits
-  /// in the padding ahead of `payload_bytes`, so a payload written before the
-  /// field existed reads back as f16, which is what it is.
+  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0, 2 Q6_0.
+  /// It sits in the padding ahead of `payload_bytes`, so a payload written
+  /// before the field existed reads back as f16, which is what it is.
   std::uint32_t kv_dtype;
   std::uint64_t payload_bytes;
 };
@@ -1413,12 +1413,15 @@ SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
 
 /// Whether `h` describes this executor's geometry (positions aside).
 /// The payload's storage. `kv_dtype` occupies padding that a header written
-/// before the field existed left zero, so anything that is not Q8_0 reads as
-/// f16 -- the only storage those payloads can hold.
+/// before the field existed left zero, so only the pinned tags 1 (Q8_0) and
+/// 2 (Q6_0) are quantized; anything else is f16, the only other storage those
+/// payloads can hold.
 KvDtype StoredKvDtype(const SnapshotHeader& h) {
-  return h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ8_0)
-             ? KvDtype::kQ8_0
-             : KvDtype::kF16;
+  if (h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ8_0))
+    return KvDtype::kQ8_0;
+  if (h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ6_0))
+    return KvDtype::kQ6_0;
+  return KvDtype::kF16;
 }
 
 bool SameGeometry(const SnapshotHeader& h, const SnapshotHeader& mine) {

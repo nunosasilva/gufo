@@ -600,15 +600,15 @@ void DecodeGraphChecks(const Executor& exec) {
   std::cout << "capture exception/cancellation recovery exact\n";
 }
 
-/// The Q8_0 checkpoint path. `WalkSnapshot` sizes each plane from the
-/// payload's own storage and the header's `kv_dtype` plus the layout version
-/// keep the two storages apart -- neither of which any CPU test can reach, and
-/// a wrong row width mis-sizes every checkpoint silently. The subject is a
-/// real q8_0 executor: its payload must be exactly `2 * attention layers *
-/// position * (1024 - 544)` bytes smaller than the f16 one, must carry the
-/// storage tag, must restore byte for byte, and must never load across
-/// storages. The YaRN re-rotation path (`CopyNativeKeys`) reads the same
-/// `KvRowBytes` helper but is not exercised here.
+/// The quantized checkpoint path. `WalkSnapshot` sizes each plane from the
+/// payload's own storage, `CopyNativeKeys` derives its row width from the same
+/// enum, and the header's `kv_dtype` plus the layout version keep the storages
+/// apart -- none of which any CPU test can reach, and a wrong row width
+/// mis-sizes every checkpoint silently. The subject is a real executor per
+/// storage (f16, q8_0, q6_0): each payload must be exactly `2 * attention
+/// layers * position * (1024 - row_bytes)` bytes smaller than f16, must carry
+/// its storage tag, must restore byte for byte, and must never load across
+/// storages.
 void KvSnapshotChecks(const Executor& f16_source,
                       const rocm::DeviceModel& model, qfn::NgramTable* ngram) {
   const auto& c = f16_source.config();
@@ -650,65 +650,76 @@ void KvSnapshotChecks(const Executor& f16_source,
     return payload;
   };
 
-  auto q8 = make(qfn::KvDtype::kQ8_0);
-  auto f16 = make(qfn::KvDtype::kF16);
-  auto q8_session = prefilled(*q8);
-  auto f16_session = prefilled(*f16);
+  const struct {
+    qfn::KvDtype dtype;
+    std::uint32_t tag;
+  } cases[] = {{qfn::KvDtype::kF16, 0},
+               {qfn::KvDtype::kQ8_0, 1},
+               {qfn::KvDtype::kQ6_0, 2}};
+  std::vector<std::unique_ptr<Executor>> execs;
+  std::vector<std::unique_ptr<Session>> sessions;
+  std::vector<std::vector<std::uint8_t>> payloads;
+  std::vector<std::uint64_t> sizes;
+  for (const auto& item : cases) {
+    execs.push_back(make(item.dtype));
+    sessions.push_back(prefilled(*execs.back()));
+    sizes.push_back(execs.back()->SnapshotBytes(*sessions.back(), 0));
+    payloads.push_back(payload_of(*execs.back(), *sessions.back()));
+  }
   const std::uint32_t attention_layers =
       c.num_layers / c.full_attention_interval;
-  const std::uint64_t kv_delta =
-      std::uint64_t{2} * attention_layers * kTokens *
-      (qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kF16) -
-       qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kQ8_0));
-  const std::uint64_t f16_bytes = f16->SnapshotBytes(*f16_session, 0);
-  const std::uint64_t q8_bytes = q8->SnapshotBytes(*q8_session, 0);
-  if (f16_bytes != q8_bytes + kv_delta) {
-    Throw("kv snapshot size",
-          std::to_string(f16_bytes) + " f16 vs " + std::to_string(q8_bytes) +
-              " q8_0: a delta of " + std::to_string(kv_delta) + " expected");
-  }
-  auto q8_payload = payload_of(*q8, *q8_session);
-  auto f16_payload = payload_of(*f16, *f16_session);
+  const std::uint64_t f16_bytes = sizes[0];
+  for (std::size_t i = 0; i < payloads.size(); ++i) {
+    const auto& payload = payloads[i];
+    const std::uint64_t kv_delta =
+        std::uint64_t{2} * attention_layers * kTokens *
+        (qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kF16) -
+         qfn::KvRowBytes(c.AttentionKvDim(), cases[i].dtype));
+    if (f16_bytes != sizes[i] + kv_delta) {
+      Throw("kv snapshot size",
+            std::to_string(f16_bytes) + " f16 vs " + std::to_string(sizes[i]) +
+                " " + std::string{qfn::KvDtypeName(cases[i].dtype)} +
+                ": a delta of " + std::to_string(kv_delta) + " expected");
+    }
+    // SnapshotHeader: `kv_dtype` then `payload_bytes` (offsetof == 104), so
+    // the storage tag sits at byte 100 and the size field agrees with the
+    // call.
+    std::uint32_t tag = 0;
+    std::uint64_t declared = 0;
+    std::memcpy(&tag, payload.data() + 100, sizeof(tag));
+    std::memcpy(&declared, payload.data() + 104, sizeof(declared));
+    if (tag != cases[i].tag)
+      Throw("kv snapshot tag", std::string{qfn::KvDtypeName(cases[i].dtype)} +
+                                   " payload named storage tag " +
+                                   std::to_string(tag) + ", expected " +
+                                   std::to_string(cases[i].tag));
+    if (declared != sizes[i])
+      Throw("kv snapshot size field", std::to_string(declared) +
+                                          " declared vs " +
+                                          std::to_string(sizes[i]));
 
-  // SnapshotHeader: `kv_dtype` then `payload_bytes` (offsetof == 104), so the
-  // storage tag sits at byte 100 and the size field must agree with the call.
-  std::uint32_t tag = 0;
-  std::uint64_t declared = 0;
-  std::memcpy(&tag, q8_payload.data() + 100, sizeof(tag));
-  std::memcpy(&declared, q8_payload.data() + 104, sizeof(declared));
-  if (tag != 1)
-    Throw("kv snapshot tag",
-          "a q8_0 payload must name Q8_0, got " + std::to_string(tag));
-  if (declared != q8_bytes)
-    Throw("kv snapshot size field", std::to_string(declared) + " declared vs " +
-                                        std::to_string(q8_bytes));
-  std::memcpy(&tag, f16_payload.data() + 100, sizeof(tag));
-  if (tag != 0)
-    Throw("kv snapshot tag", "an f16 payload must name f16");
-
-  // A q8_0 capture restores byte for byte: re-save the restored session in a
-  // second q8_0 executor and compare the payloads.
-  {
-    auto target = make(qfn::KvDtype::kQ8_0);
+    // A capture restores byte for byte: re-save the restored session in a
+    // second executor of the same storage and compare the payloads.
+    auto target = make(cases[i].dtype);
     auto restored = target->CreateSession(
         gufo::core::SessionMode::kAutoregressive, kContext, &error);
     if (!restored)
       Throw("kv snapshot target session", error);
     Executor::SnapshotInfo info;
-    if (!target->RestoreSnapshot(*restored, q8_payload, &info, &error))
+    if (!target->RestoreSnapshot(*restored, payload, &info, &error))
       Throw("kv snapshot restore", error);
     if (info.position != kTokens)
       Throw("kv snapshot position", std::to_string(info.position));
     const auto again = payload_of(*target, *restored);
-    if (again.size() != q8_payload.size() ||
-        std::memcmp(again.data(), q8_payload.data(), again.size()) != 0)
+    if (again.size() != payload.size() ||
+        std::memcmp(again.data(), payload.data(), again.size()) != 0)
       Throw("kv snapshot round trip", "the restored payload differs");
   }
 
-  // Neither storage may load the other's payload into its arena.
+  // No storage may load another's payload into its arena.
   const auto refuses = [&](Executor& exec, std::uint32_t context,
                            const std::vector<std::uint8_t>& payload,
-                           const char* what) {
+                           const std::string& what) {
     auto session = exec.CreateSession(gufo::core::SessionMode::kAutoregressive,
                                       context, &error);
     if (!session)
@@ -716,17 +727,23 @@ void KvSnapshotChecks(const Executor& f16_source,
     Executor::SnapshotInfo info;
     std::string refusal;
     if (exec.RestoreSnapshot(*session, payload, &info, &refusal))
-      Throw("kv snapshot cross-storage", std::string{what} + " was accepted");
+      Throw("kv snapshot cross-storage", what + " was accepted");
     if (refusal.find("another model geometry") == std::string::npos)
       Throw("kv snapshot cross-storage",
-            std::string{what} + " failed with an unexpected error: " + refusal);
+            what + " failed with an unexpected error: " + refusal);
   };
-  refuses(*q8, kContext, f16_payload, "an f16 payload into a q8_0 executor");
-  refuses(*f16, kContext, q8_payload, "a q8_0 payload into an f16 executor");
-  std::cout << "Q8_0 checkpoint: " << q8_bytes << " B vs f16 " << f16_bytes
-            << " B (" << kv_delta
-            << " B of K/V rows), tag 1, round trip "
-               "byte-identical, cross-storage refused\n";
+  for (std::size_t i = 0; i < payloads.size(); ++i)
+    for (std::size_t j = 0; j < execs.size(); ++j)
+      if (i != j)
+        refuses(
+            *execs[j], kContext, payloads[i],
+            std::string{"a "} + std::string{qfn::KvDtypeName(cases[i].dtype)} +
+                " payload into a " +
+                std::string{qfn::KvDtypeName(cases[j].dtype)} + " executor");
+  std::cout << "K/V checkpoints: f16 " << sizes[0] << " B, q8_0 " << sizes[1]
+            << " B, q6_0 " << sizes[2]
+            << " B; tags 0/1/2, round trips byte-identical, cross-storage "
+               "refused\n";
 }
 
 /// A wide copy verification (ForwardWide) must give every row the logits of

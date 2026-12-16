@@ -200,7 +200,7 @@ private:
     const qwen::vision::DeviceRope* rope{nullptr};
     __half* k_cache{nullptr};  ///< [max_context] rows (kv_layout.hpp)
     __half* v_cache{nullptr};  ///< [max_context] rows (kv_layout.hpp)
-    /// Storage of those rows: 0 f16, 1 Q8_0 (kv_layout.hpp).
+    /// Storage of those rows (kv_layout.hpp): 0 f16, 1 Q8_0, 2 Q6_0.
     int kv_dtype{0};
     float* index_k{nullptr};   ///< [index_capacity_][indexer_dim] raw ring
     __half* block_k{nullptr};  ///< [max_context/ratio][indexer_dim]
@@ -263,7 +263,7 @@ private:
   float* mapped_frontier_{nullptr};  ///< device address of the same rows
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
-  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0.
+  /// Storage of the trunk's K/V rows (kv_layout.hpp): 0 f16, 1 Q8_0, 2 Q6_0.
   int kv_dtype_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
   /// and the rope constants its rope launches use for it.
@@ -444,8 +444,9 @@ public:
     std::function<bool(std::string*)> reduce_status;
     /// Storage of the trunk's persistent K/V rows (kv_layout.hpp). f16, the
     /// default, is the engine's original layout; q8_0 stores each row as
-    /// [16 fp16 scales][512 int8], halving the state. The MTP block's own
-    /// rows and the indexer's pooled keys stay f16 either way.
+    /// [16 fp16 scales][512 int8] (544 B), q6_0 as [16 fp16 scales][256
+    /// nibble bytes][128 high-bit bytes] (416 B). The MTP block's own rows
+    /// and the indexer's pooled keys stay f16 either way.
     KvDtype kv_dtype{KvDtype::kF16};
   };
 
