@@ -6499,6 +6499,14 @@ void SharedStateReclaimWaitsForDiskWrites() {
       auto snapshot = lease->Capture();
       assert(snapshot);
       assert(lease->PublishSnapshot(prompt2, std::move(snapshot), false) == 0);
+      const auto pending = cache.PendingPublication(prompt2, {});
+      assert(pending && pending->checkpoint_id);
+      // Release the busy lease before waiting: otherwise the writer yields to
+      // the active session for its 500 ms yield window, older than the hold.
+      (void)lease->Commit(prompt2, {}, prompt2);
+      lease.reset();
+      assert(account->SetNeed(1000));
+      assert(ledger.ChargeableBytes() == kPage);
       // The write keeps copying pieces past a 10 ms no-progress window.
       const auto copied =
           std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -6507,12 +6515,6 @@ void SharedStateReclaimWaitsForDiskWrites() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       assert(runner->copies->load(std::memory_order_relaxed) != 0);
       std::this_thread::sleep_for(std::chrono::milliseconds(15));
-      const auto pending = cache.PendingPublication(prompt2, {});
-      assert(pending && pending->checkpoint_id);
-      (void)lease->Commit(prompt2, {}, prompt2);
-      lease.reset();
-      assert(account->SetNeed(1000));
-      assert(ledger.ChargeableBytes() == kPage);
       assert(!cache.ReclaimState(4 * kPage, other, nullptr,
                                  std::chrono::milliseconds(10)));
       assert(account->mapped_bytes() == 5 * kPage);
@@ -6610,6 +6612,84 @@ void SharedStateReclaimWaitsForDiskWrites() {
         LogLines(log, "event=persistence_incomplete checkpoint_id=" +
                           std::to_string(checkpoint) +
                           " tokens=" + std::to_string(prompt3.size()));
+    assert(incomplete.size() == 1);
+    assert(incomplete.front().find("reason=retired") == std::string::npos);
+    assert(ledger.ChargedBytes() == 0);
+    ledger.SetPromiseCap(0);
+  }
+  // A progressing write cannot hold its frontier forever: before the hold
+  // window it still defers admission, past it admission reclaims the frontier
+  // while the write is still making piece progress.
+  {
+    const TemporaryDirectory temp4("gufo-component-shared-state-hold-test");
+    const TextRunnerDiskCacheOptions disk4{.directory = temp4.path().string(),
+                                           .capacity_bytes = 1 << 20,
+                                           .staging_capacity_bytes = 8,
+                                           .min_checkpoint_step_tokens = 1};
+    std::vector<TextRunnerToken> prompt4(5001);
+    std::iota(prompt4.begin(), prompt4.end(), 300000);
+    assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+    ledger.SetPromiseCap(7 * kPage);
+    std::uint64_t checkpoint{};
+    const auto log = CaptureCacheLog([&] {
+      auto runner = std::make_shared<SharedRunner>();
+      runner->gate.reset();
+      runner->piece_delay = std::chrono::milliseconds(2);
+      runner->rows_per_chunk = 64;
+      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      ComponentTextCache cache(runner, 2, 1 << 24, disk4, false, 0, false);
+      assert(cache.shared_state());
+      auto lease = cache.Acquire(prompt4, {}, {}, true, 0, true, true,
+                                 prompt4.size(), nullptr);
+      auto& state = dynamic_cast<State&>(lease->state());
+      const auto account = state.account;
+      assert(account && account->charged_bytes() == 5 * kPage);
+      runner->adapter->Append(state.slot, prompt4, prompt4);
+      assert(account->OnMap(6 * kPage));
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt4.size(),
+                                       false, SnapshotPurpose::kContinuation,
+                                       prompt4));
+      auto snapshot = lease->Capture();
+      assert(snapshot);
+      assert(lease->PublishSnapshot(prompt4, std::move(snapshot), false) == 0);
+      const auto captured = std::chrono::steady_clock::now();
+      const auto pending = cache.PendingPublication(prompt4, {});
+      assert(pending && pending->checkpoint_id);
+      checkpoint = pending->checkpoint_id;
+      (void)lease->Commit(prompt4, {}, prompt4);
+      lease.reset();
+      assert(account->SetNeed(1000));
+      const auto probe =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (runner->copies->load(std::memory_order_relaxed) == 0 &&
+             std::chrono::steady_clock::now() < probe)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(runner->copies->load(std::memory_order_relaxed) != 0);
+      constexpr auto kWait = std::chrono::milliseconds(10);
+      const auto hold = kWait * ComponentTextCache::kStateWriteHoldSteps;
+      // At 5 x write_wait the frontier is inside the 10 x hold window and the
+      // queue's 2 ms pieces keep it progressing: reclaim still defers.
+      std::this_thread::sleep_until(captured + kWait * 5);
+      assert(cache.PendingPublication(prompt4, {}, checkpoint));
+      const auto mid_copies = runner->copies->load(std::memory_order_relaxed);
+      assert(!cache.ReclaimState(4 * kPage, other, nullptr, kWait));
+      assert(account->mapped_bytes() == 5 * kPage);
+      assert(ledger.ChargeableBytes() == 2 * kPage);
+      assert(cache.PendingPublication(prompt4, {}, checkpoint));
+      // Past the hold window, while pieces still settle, admission reclaims
+      // the frontier and drops its in-flight write.
+      std::this_thread::sleep_until(captured + hold + kWait * 2);
+      assert(runner->copies->load(std::memory_order_relaxed) > mid_copies);
+      assert(cache.PendingPublication(prompt4, {}, checkpoint));
+      assert(cache.ReclaimState(4 * kPage, other, nullptr, kWait));
+      assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
+      assert(ledger.ChargeableBytes() == 7 * kPage);
+    });
+    assert(LogLines(log, "dropped_writes=1").size() == 1);
+    const auto incomplete =
+        LogLines(log, "event=persistence_incomplete checkpoint_id=" +
+                          std::to_string(checkpoint) +
+                          " tokens=" + std::to_string(prompt4.size()));
     assert(incomplete.size() == 1);
     assert(incomplete.front().find("reason=retired") == std::string::npos);
     assert(ledger.ChargedBytes() == 0);
