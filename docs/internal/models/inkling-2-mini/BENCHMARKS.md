@@ -624,3 +624,35 @@ within a couple of percent. The second machine's 13-prompt geometric mean was
 drafter was toggled. DFlash2 is slower than AR here because the acceptance is
 low on documentation prose; the previous DSpark rows were measured on chat
 prompts.
+
+## Q6_0 K/V cache (December 2026)
+
+`--kv-dtype q6_0` is an opt-in storage (`q8_0` stays the default): 32-value
+blocks with one fp16 scale per block (`d = amax / 31`, clamped to 2,112) and
+6-bit signed codes clamped to ±31, packed as 64 B fp16 scales, 512 B low
+nibbles and 256 B high 2-bit fields = 832 B per row against 1,088 B for Q8_0
+and 2,048 B for f16. The eight full-attention visits x two planes hold 13,312 B
+per token (13 KiB against 17 KiB q8_0 and 32 KiB f16); `kv_layout.hpp` is the
+layout.
+
+The fidelity gate is recorded in
+[quality](../inkling-2-mini/QUALITY.md#q6_0-kv-cache): measured on `5b58d311`
+with ROCm `/opt/rocm/core-10.2` (December 16, 2026), code commit `a8459860`,
+`inkling2_kv_dtype_test --decode 64 --kv-dtype q6_0` reads 96.14% top-1
+(1,969/2,048), mean KL 1.245e-2 (max 4.929e-2), greedy 5/64 split at step 3 at
+2,048 positions and 95.70% top-1 (490/512), mean KL 1.077e-2 (max 3.598e-2),
+greedy 34/64 split at step 33 at 512.
+
+Memory the engine claims (`Engine::session_bytes`), one session:
+
+| Context | f16 per session | q8_0 per session | q6_0 per session |
+| ---: | ---: | ---: | ---: |
+| 200,704 | 7.223 GiB | 3.867 GiB | 2.949 GiB |
+| 1,048,576 (native) | 33.098 GiB | 17.585 GiB | 13.449 GiB |
+
+(`inkling2_kv_dtype_test --model GGUF --ids IDS --bytes-only --n <context - 104>
+--decode 40 --kv-dtype q6_0`: 3,166,223,336 B at 200,704, 40.8% of f16 and
+76.3% of q8_0; 14,440,512,488 B at 1,048,576, 40.6% of f16.)
+
+Timing has not been measured yet. A follow-up will run `inkling2_bench` on
+`q6_0` against `q8_0` and `f16`; no speed claim is made here.

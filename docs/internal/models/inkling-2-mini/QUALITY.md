@@ -278,6 +278,71 @@ greedy split around 2,000 tokens of history. That is the trade against 47%
 less state and 23-33% faster decode at 131,000-200,000 tokens, which is why `q8_0` is the
 default and `--kv-dtype f16` the opt-out.
 
+## Q6_0 K/V cache
+
+`--kv-dtype q6_0` is an opt-in storage; `q8_0` stays the default. It stores the
+persistent K/V rows of the eight full-attention layer visits as Q6_0 blocks:
+32 values per fp16 scale, `d = amax / 31` clamped to 2,112, and 6-bit signed
+two's-complement codes clamped to ±31. A row is
+`[64 B fp16 scales][512 B low nibbles][256 B high 2-bit]` = 832 B against
+1,088 B for Q8_0 and 2,048 B for f16: 40.6% of f16 and 76.5% of Q8_0
+(`kv_layout.hpp`). The writer divides by the stored f16-rounded scale and every
+reader dequantizes with one f16 rounding of `q * d`; a block whose amax is zero
+or not finite stores scale 0 and zero codes, a block mixing NaN with finite
+values keeps the finite scale and stores 0 for the non-finite lane (as Inkling's
+Q8_0 writer does), and an underflowing scale becomes the zero block. 31 x 2,112
+= 65,472 stays inside f16, so the clamped saturation block decodes without
+overflow.
+
+Measured on `5b58d311` with ROCm `/opt/rocm/core-10.2` (December 16, 2026),
+code commit `a8459860` (the Q6_0 prototype with the mixed-NaN rule fixed and the
+row-format contract phase), model UD-Q4_K_XL,
+`inkling2_kv_dtype_test --model GGUF --ids ids.bin --decode 64 --kv-dtype q6_0`
+and the Q8_0 reference (re-run at 2,048 in the same session; the 512 row is the
+`3a237427` run, the Q8_0 path unchanged):
+
+| n | Storage | Top-1 agreement | KL mean | KL max | Greedy |
+| ---: | --- | ---: | ---: | ---: | --- |
+| 2,048 | `q8_0` | 1,988/2,048 = 97.07% | 4.746e-3 | 1.546e-2 | 64/64 |
+| 2,048 | `q6_0` | 1,969/2,048 = 96.14% | 1.245e-2 | 4.929e-2 | 5/64 (split at step 3) |
+| 512 | `q8_0` | 488/512 = 95.31% | 5.506e-3 | 1.110e-2 | 12/64 (split at step 9) |
+| 512 | `q6_0` | 490/512 = 95.70% | 1.077e-2 | 3.598e-2 | 34/64 (split at step 33) |
+
+`q6_0`'s mean KL is 2.62 times `q8_0`'s at 2,048 positions and 1.96 times at
+512; its top-1 is 0.93 pp lower at 2,048 and 0.39 pp higher at 512 (argmax
+noise at that sample size). The greedy split point is reported, not gated. All
+runs checked 8,192 prompt blocks and 3 x 512 decode blocks: every non-zero
+block saturated at the code top, 0 all-zero.
+
+At the same 40.6% row footprint, the Q4 mix (`q8_0` K + `q4_0` V: 1,088 + 576 =
+1,664 B per token visit, the same as Q6_0's two 832 B rows) is far worse: at
+2,048 positions it reads 93.51% top-1 with mean KL 4.709e-2 (max 3.209e-1,
+greedy 7/64), and `q4_0` alone 93.31% / 5.425e-2. Q6_0 is 3.8 to 4.4 times lower
+KL and 2.6 to 2.8 pp higher top-1 there.
+
+State bytes (`inkling2_kv_dtype_test --bytes-only`):
+
+| Context | f16 | `q8_0` | `q6_0` |
+| ---: | ---: | ---: | ---: |
+| 200,704 | 7.223 GiB | 3.867 GiB | **2.949 GiB** (3,166,223,336 B) |
+| 1,048,576 (native) | 33.098 GiB | 17.585 GiB | **13.449 GiB** (14,440,512,488 B) |
+
+The 200,704 figure is 40.8% of f16 and 76.3% of q8_0; at 1,048,576 it is 40.6%
+of f16 and byte-equal to the q8_0/q4_0 row pair. Per token the eight visits x
+two planes x 832 B = 13,312 B (13 KiB against 17 KiB q8_0 and 32 KiB f16); the
+measured state adds the window rings, fixed state and 2 MiB page rounding (the
+unrounded row arithmetic at 200,704 is 2.937 GiB; the page-rounded state is
+2.949 GiB).
+
+`inkling2_cache_test --kv-dtype q6_0` passes the 22 chunkings, both restores,
+layered prefills and six in-pass checkpoints with `worst compared max |dlogit|
+0.000e+00`; `inkling2_spec_test --draft ... --kv-dtype q6_0` passes
+verification, draft and propose batch checks with 0 mismatches.
+`inkling2_kv_contract_test` runs both Q8_0 and Q6_0 through readers, mutations
+and writers, plus the row-format phase (non-finite blocks, saturation,
+subnormal/underflow and requantise fixed point). Timing has not been measured
+yet; a follow-up will run `inkling2_bench`.
+
 ## Functional suites
 
 `tests/functional/run.py --sampling-preset provider --thinking-off-reasons`,
