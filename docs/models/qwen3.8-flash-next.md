@@ -75,7 +75,7 @@ the server with `--enable-yarn`; without it Gufo refuses, and at or below
 **YaRN** stretches the model's position encoding to cover more tokens. Requests that stay within 262,144 tokens run unchanged; longer ones use the smallest whole stretch factor that fits, up to context / 262,144 (1.5625 for `--context 409600`). Larger factors change the output more. As of October 2026, multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
 
 Gufo reserves memory for the configured context at startup: about 27.5 KiB per token
-with MTP, or 16.3 KiB with `--kv-dtype q8_0` (Q8_0 K/V rows with their own
+with MTP, or 16.3 or 13.3 KiB with `--kv-dtype q8_0` or `q6_0` (separate
 checkpoints). DFlash2 adds a fixed 62 MiB per session, whatever the context.
 
 ## Text adapters
