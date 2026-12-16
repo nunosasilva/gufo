@@ -20,7 +20,7 @@ The first start [downloads](README.md#model-files) the three files, and every st
 loads them: the projector accepts images and the drafter runs DFlash2. With files
 of your own, pass their paths to `--model`, `--mmproj` and `--dflash-model`.
 
-Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 17 KiB per token, the default `q8_0` (32 KiB with `--kv-dtype f16`, the fp16 option), and is mapped only as a conversation grows. The two storages hold different state and cannot share checkpoints ([quality](../internal/models/inkling-2-mini/QUALITY.md#q8_0-kv-cache)).
+Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 17 KiB per token with the default `q8_0`, 13 KiB with `--kv-dtype q6_0` and 32 KiB with `--kv-dtype f16`, and is mapped only as a conversation grows. The three storages hold different state and cannot share checkpoints ([quality](../internal/models/inkling-2-mini/QUALITY.md)).
 
 ## Text adapters
 

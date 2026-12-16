@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
   bool verify = false, same = false;
   int decode = 64;
   unsigned ctx = 32768;
-  // The model default; --kv-dtype f16 is the reference.
+  // The model default; --kv-dtype f16 is the reference, q6_0 opt-in.
   gufo::models::inkling2::KvDtype kv_dtype =
       gufo::models::inkling2::KvDtype::kQ8_0;
   for (int i = 1; i < argc; ++i) {

@@ -5,7 +5,7 @@
 // attention residuals, loop message controllers, short convolutions,
 // content-conditioned relative-bias attention with sinks, sigmoid-routed MoE
 // and the softcapped LM head. F32 activations; weights stay in their file
-// formats; the persistent K/V rows are f16 or Q8_0 (kv_layout.hpp).
+// formats; the persistent K/V rows are f16, Q8_0 or Q6_0 (kv_layout.hpp).
 #pragma once
 
 #include <array>
@@ -173,8 +173,8 @@ private:
   mutable bool logits_stale_ = false;
   std::size_t vocab_ = 0;
   struct Slot {
-    void* k = nullptr;      // one row per token: f16 2,048 B or Q8_0 1,088 B
-    void* v = nullptr;      // (kv_layout.hpp); v is the same shape
+    void* k = nullptr;      // one row per token: f16 2,048 B, Q8_0 1,088 B
+    void* v = nullptr;      // or Q6_0 832 B (kv_layout.hpp); v is the same
     float* conv = nullptr;  // [6656][3]
     bool global = false;
     std::size_t rows = 0;  // global: max_context; SWA: ring size

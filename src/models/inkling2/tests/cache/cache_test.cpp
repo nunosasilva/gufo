@@ -288,7 +288,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "usage: inkling2_cache_test --model GGUF --ids ids.bin [--n "
                  "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--draft "
-                 "DRAFT] [--kv-dtype f16|q8_0]\n");
+                 "DRAFT] [--kv-dtype f16|q8_0|q6_0]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);

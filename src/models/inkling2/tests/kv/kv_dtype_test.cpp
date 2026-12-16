@@ -1,19 +1,21 @@
-// GPU test of the Q8_0 K/V cache storage against fp16.
+// GPU test of a quantized K/V cache storage against fp16.
 //
 //   inkling2_kv_dtype_test --model GGUF --ids ids.bin [--n N] [--decode K]
-//                          [--bytes-only]
+//                           [--bytes-only] [--min-top1 PCT]
+//                           [--kv-dtype q8_0|q6_0]
 //
-// 1. Qualifies the persistent K/V rows a Q8_0 session stores: every 32-value
-//    block whose values are not all zero must quantize its largest value to
-//    +-127 (d = amax/127), every scale must be finite and non-negative, and the
-//    blocks of a row must be laid out at the byte offsets kv_layout.hpp
+// 1. Qualifies the persistent K/V rows the selected quantized session stores:
+//    every 32-value block whose values are not all zero must quantize its
+//    largest value to the code range top (+-127 for Q8_0, d = amax/127; +-31
+//    for Q6_0, d = amax/31), every scale must be finite and non-negative, and
+//    the blocks of a row must be laid out at the byte offsets kv_layout.hpp
 //    documents. That catches a wrong scale index, group or stride without
 //    needing the engine's fp32 K/V.
-// 2. Runs the model twice, sequentially: fp16 storage, then Q8_0. For each
-//    position of the prompt it compares the top-1 token and, for a few
-//    positions, the KL over the fp16 run's top-64 plus a tail bucket (the
-//    QUALITY.md convention). Then it decodes greedily in both and counts the
-//    steps whose token agrees.
+// 2. Runs the model twice, sequentially: fp16 storage, then the selected
+//    storage (default q8_0). For each position of the prompt it compares the
+//    top-1 token and, for a few positions, the KL over the fp16 run's top-64
+//    plus a tail bucket (the QUALITY.md convention). Then it decodes greedily
+//    in both and counts the steps whose token agrees.
 // 3. Prints the state bytes the engine claims for each storage, which is what
 //    the runner's --sessions/--context admission arithmetic uses.
 #include <hip/hip_fp16.h>
@@ -85,10 +87,26 @@ std::array<float, kTop + 1> BucketProbabilities(
   return p;
 }
 
+/// The stored code of row value `at` (0..1023) for a quantized row.
+int StoredCode(const std::byte* row, i2::KvDtype dtype, std::size_t at) {
+  if (dtype == i2::KvDtype::kQ8_0) {
+    const auto* q =
+        reinterpret_cast<const std::uint8_t*>(row) + i2::kKvQ8QuantOffset;
+    return static_cast<std::int8_t>(q[at]);
+  }
+  const auto* bytes = reinterpret_cast<const std::uint8_t*>(row);
+  const std::uint8_t low_byte = bytes[i2::kKvQ6NibbleOffset + (at >> 1)];
+  const std::uint32_t low = (low_byte >> ((at & 1U) * 4U)) & 0xFU;
+  const std::uint8_t high_byte = bytes[i2::kKvQ6HighOffset + (at >> 2)];
+  const std::uint32_t high = (high_byte >> ((at & 3U) * 2U)) & 0x3U;
+  const int code = static_cast<int>(low | (high << 4));
+  return code >= 32 ? code - 64 : code;
+}
+
 /// The row checks of 1. above, over rows [first, first + rows) of every visit.
 bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
-                     std::string* why) {
-  const std::size_t row_bytes = i2::kKvQ8RowBytes;
+                     i2::KvDtype dtype, std::string* why) {
+  const std::size_t row_bytes = i2::KvRowBytes(dtype);
   std::vector<std::byte> buf(row_bytes * rows);
   long blocks = 0, saturated = 0, zero = 0;
   for (std::uint32_t visit = 0; visit < i2::kVisits; ++visit) {
@@ -113,26 +131,29 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
                    ")";
             return false;
           }
-          const auto* q = reinterpret_cast<const std::int8_t*>(row) +
-                          i2::kKvQ8QuantOffset + b * i2::kKvQ8Block;
           int amax = 0;
-          for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
-            amax = std::max(amax, std::abs(static_cast<int>(q[i])));
+          for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
+            amax = std::max(
+                amax, std::abs(StoredCode(row, dtype, b * i2::kKvQ8Block + i)));
+          }
           ++blocks;
           if (amax == 0) {
             ++zero;
             continue;
           }
-          // d = amax/127 rounds the block's largest value to +-127. A
-          // mis-indexed scale or group cannot satisfy this for every block.
-          // A subnormal d keeps too few mantissa bits for that identity (ggml
-          // Q8_0 shares this), so the peak is only asserted where the scale is
-          // a normal fp16; the model's K/V rows are O(1), far above that.
+          // d = amax/127 (q8_0) or amax/31 (q6_0) rounds the block's largest
+          // value to the range top. A mis-indexed scale or group cannot
+          // satisfy this for every block. A subnormal d keeps too few
+          // mantissa bits for that identity (ggml Q8_0 shares this), so the
+          // peak only has to be the top or one below it there; the model's
+          // K/V rows are O(1), far above that.
+          const int top = dtype == i2::KvDtype::kQ8_0 ? 127 : 31;
           const bool subnormal = ((bits >> 10) & 0x1FU) == 0;
-          if (!subnormal && amax != 127) {
+          if (amax != top && !(subnormal && amax == top - 1)) {
             *why = "block " + std::to_string(b) + " of visit " +
                    std::to_string(visit) + " row " + std::to_string(first + r) +
-                   " peaks at |q| = " + std::to_string(amax) + ", not 127";
+                   " peaks at |q| = " + std::to_string(amax) + ", not " +
+                   std::to_string(top);
             return false;
           }
           ++saturated;
@@ -140,8 +161,10 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
       }
     }
   }
-  std::printf("rows: %ld blocks checked, %ld saturated at 127, %ld all-zero\n",
-              blocks, saturated, zero);
+  std::printf(
+      "rows: %ld blocks checked, %ld saturated at the range top, "
+      "%ld all-zero\n",
+      blocks, saturated, zero);
   if (blocks == zero) {
     *why = "no non-zero block in rows [" + std::to_string(first) + ", " +
            std::to_string(first + rows) + "): the rows were not written";
@@ -168,6 +191,8 @@ int main(int argc, char** argv) {
   std::size_t n = 512;
   int decode = 64;
   bool bytes_only = false;  // just report the per-session state bytes
+  double min_top1 = 95.0;
+  i2::KvDtype kv_dtype = i2::KvDtype::kQ8_0;
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -181,7 +206,22 @@ int main(int argc, char** argv) {
       decode = std::atoi(next().c_str());
     else if (k == "--bytes-only")
       bytes_only = true;
-    else {
+    else if (k == "--min-top1")
+      min_top1 = std::atof(next().c_str());
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = i2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+      if (kv_dtype == i2::KvDtype::kF16) {
+        std::fprintf(stderr,
+                     "--kv-dtype f16 compares the fp16 path with itself; use "
+                     "q8_0 or q6_0\n");
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown option %s\n", k.c_str());
       return 2;
     }
@@ -189,7 +229,8 @@ int main(int argc, char** argv) {
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_kv_dtype_test --model GGUF --ids ids.bin "
-                 "[--n N] [--decode K] [--bytes-only]\n");
+                 "[--n N] [--decode K] [--bytes-only] [--min-top1 PCT] "
+                 "[--kv-dtype q8_0|q6_0]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);
@@ -218,8 +259,7 @@ int main(int argc, char** argv) {
   }
 
   std::array<Phase, 2> run;
-  const std::array<i2::KvDtype, 2> dtypes = {i2::KvDtype::kF16,
-                                             i2::KvDtype::kQ8_0};
+  const std::array<i2::KvDtype, 2> dtypes = {i2::KvDtype::kF16, kv_dtype};
   for (std::size_t phase = 0; phase < 2; ++phase) {
     const auto capacity =
         static_cast<std::uint32_t>(n + static_cast<std::size_t>(decode) + 64);
@@ -267,15 +307,18 @@ int main(int argc, char** argv) {
                       at += count;
                     });
     (void)at;
-    if (dtypes[phase] == i2::KvDtype::kQ8_0) {
-      // The row check reads kKvQ8RowBytes per row; a silent f16 fallback would
-      // overflow its buffer instead of failing, so pin the engine's row size.
-      if (p.row_bytes != i2::kKvQ8RowBytes) {
-        std::fprintf(stderr, "q8_0 phase reports %zu B rows\n", p.row_bytes);
+    if (dtypes[phase] != i2::KvDtype::kF16) {
+      // The row check reads KvRowBytes(dtype) per row; a silent f16 fallback
+      // would overflow its buffer instead of failing, so pin the engine's
+      // row size.
+      if (p.row_bytes != i2::KvRowBytes(dtypes[phase])) {
+        std::fprintf(stderr, "%s phase reports %zu B rows\n", name.c_str(),
+                     p.row_bytes);
         return 1;
       }
       std::string why;
-      if (!CheckStoredRows(*session, 0, std::min<std::size_t>(n, 16), &why)) {
+      if (!CheckStoredRows(*session, 0, std::min<std::size_t>(n, 16),
+                           dtypes[phase], &why)) {
         std::fprintf(stderr, "stored rows: %s\n", why.c_str());
         return 1;
       }
@@ -287,12 +330,12 @@ int main(int argc, char** argv) {
       engine->Decode(*session, next);
       next = Argmax(session->logits());
       p.greedy.push_back(next);
-      if (dtypes[phase] == i2::KvDtype::kQ8_0 && i < 3) {
+      if (dtypes[phase] != i2::KvDtype::kF16 && i < 3) {
         // The decode writer must leave rows that satisfy the same invariant as
         // the prefill writer's: same layout, same block saturation.
         std::string why;
         if (!CheckStoredRows(*session, n + static_cast<std::size_t>(i), 1,
-                             &why)) {
+                             dtypes[phase], &why)) {
           std::fprintf(stderr, "decoded rows: %s\n", why.c_str());
           return 1;
         }
@@ -300,9 +343,10 @@ int main(int argc, char** argv) {
     }
   }
 
+  const std::string qname(i2::KvDtypeName(dtypes[1]));
   if (bytes_only) {
-    std::printf("state bytes: f16 %zu, q8_0 %zu (%.1f%%)\n",
-                run[0].session_bytes, run[1].session_bytes,
+    std::printf("state bytes: f16 %zu, %s %zu (%.1f%%)\n", run[0].session_bytes,
+                qname.c_str(), run[1].session_bytes,
                 100.0 * static_cast<double>(run[1].session_bytes) /
                     static_cast<double>(run[0].session_bytes));
     return 0;
@@ -349,9 +393,9 @@ int main(int argc, char** argv) {
   }
   if (kl_n > 0)
     std::printf(
-        "logit KL (fp16 || q8_0): mean %.3e  max %.3e  top-64 max |d| "
+        "logit KL (fp16 || %s): mean %.3e  max %.3e  top-64 max |d| "
         "%.3e over %zu positions\n",
-        kl_sum / static_cast<double>(kl_n), kl_max, dmax, kl_n);
+        qname.c_str(), kl_sum / static_cast<double>(kl_n), kl_max, dmax, kl_n);
 
   std::size_t greedy_same = 0, first_split = 0;
   bool split = false;
@@ -369,9 +413,9 @@ int main(int argc, char** argv) {
                           .c_str()
                     : "");
   std::printf(
-      "state bytes: f16 %zu, q8_0 %zu (%.1f%%), saved %.3f GiB per "
+      "state bytes: f16 %zu, %s %zu (%.1f%%), saved %.3f GiB per "
       "session at this context\n",
-      ref.session_bytes, q8.session_bytes,
+      ref.session_bytes, qname.c_str(), q8.session_bytes,
       100.0 * static_cast<double>(q8.session_bytes) /
           static_cast<double>(ref.session_bytes),
       (static_cast<double>(ref.session_bytes) -
@@ -381,9 +425,11 @@ int main(int argc, char** argv) {
   // count is reported because rounding may legitimately change a later token.
   const double agreement =
       static_cast<double>(same) / static_cast<double>(ref.top1.size());
-  if (agreement < 0.95) {
-    std::fprintf(stderr, "top-1 agreement %.2f%% is below 95%%\n",
-                 100.0 * agreement);
+  if (agreement < min_top1 / 100.0) {
+    std::fprintf(stderr,
+                 "top-1 agreement %.2f%% is below %.0f%% (a storage expected "
+                 "to sit lower states its own bar with --min-top1)\n",
+                 100.0 * agreement, min_top1);
     return 1;
   }
   return 0;

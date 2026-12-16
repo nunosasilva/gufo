@@ -284,7 +284,7 @@ struct KvPrepArgs {
                             // batches); slot advances 48 entries per token
   float* cap = nullptr;     // verification capture (see ConvResidArgs::cap)
   const int* ri = nullptr;  // see ConvResidArgs::ri
-  int kv8 = -1;             // required: 0 = f16, 1 = Q8_0 (kv_layout.hpp)
+  int kv_dtype = -1;        // required: KvDtype code (0 f16, 1 Q8_0, 2 Q6_0)
 };
 void KvPrep(hipStream_t s, const KvPrepArgs& a, int nb = 1);
 
@@ -309,7 +309,7 @@ struct AttnArgs {
                    // [nb][3072], sink [nb][24]
   int ws_tok = 0;  // token stride of ws_m / ws_l (floats); ws_o is ws_tok * 128
   int nrows = 0;   // attn_decode_rows: rows of the step (groups of NB per z)
-  int kv8 = -1;    // required: 0 = f16 rows, 1 = Q8_0 (kv_layout.hpp)
+  int kv_dtype = -1;  // required: KvDtype code (0 f16, 1 Q8_0, 2 Q6_0)
 };
 void AttnDecode(hipStream_t s, const AttnArgs& a, int nb = 1);
 /// KvPrep and the attention in one launch, then the split reduction, for rows
@@ -414,10 +414,10 @@ struct PrefillAttn {
   float conv_scale = 1.f;
   const float *q, *r;  // [n][24][128], [n][24][16] raw
   const float *qscale, *rclip;
-  void *kc, *vc;  // f16 caches, or Q8_0 rows when kv8
-  int kv8 = -1;   // required: 0 = f16 rows, 1 = Q8_0 (kv_layout.hpp)
-  void* qn;       // f16 [n][3072] scratch
-  float* rn;      // f32 [n][384] scratch
+  void *kc, *vc;      // f16 caches, or Q8_0/Q6_0 rows when kv_dtype is set
+  int kv_dtype = -1;  // required: KvDtype code (0 f16, 1 Q8_0, 2 Q6_0)
+  void* qn;           // f16 [n][3072] scratch
+  float* rn;          // f32 [n][384] scratch
   const void* bt;
   const float *sink, *gate;
   float* out;   // [n][24][128]
