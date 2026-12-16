@@ -2534,6 +2534,7 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
                       float theta, float eps, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope, bool prefill,
                       const YarnRope& yarn, int kv_dtype) {
+  CheckKvDtype(kv_dtype);
   if (d == 0 || d > 256 || rotary_dim == 0 || rotary_dim > d ||
       rotary_dim % 2 != 0 || kv_heads == 0 ||
       stride < static_cast<std::size_t>(2) * (heads + kv_heads) * d) {
@@ -2648,6 +2649,7 @@ void RerotateKeys(const void* source, void* destination,
                   std::uint32_t rotary, std::uint32_t pos_stride, float theta,
                   const qwen::vision::DeviceRope* rope, const YarnRope& from,
                   const YarnRope& to, hipStream_t stream, int kv_dtype) {
+  CheckKvDtype(kv_dtype);
   if (n_rows == 0 || heads == 0 || rotary == 0) {
     return;
   }
@@ -2656,7 +2658,6 @@ void RerotateKeys(const void* source, void* destination,
   // The quantized re-encode quantizes one 32-value block per warp, so it needs
   // a full warp per block and a head it can hold. Model::Load refuses these
   // geometries; this keeps a hang out of reach if a caller gets here anyway.
-  CheckKvDtype(kv_dtype);
   if (kv_dtype != static_cast<int>(KvDtype::kF16) &&
       (!KvQuantGeometry(head_dim, rotary) ||
        (kv_dtype == static_cast<int>(KvDtype::kQ6_0) &&
@@ -2869,6 +2870,7 @@ bool PrepareAttentionBatch(const float* packed, std::uint32_t stride,
                            std::uint32_t d, std::uint32_t rotary_dim,
                            float theta, float eps, AttentionBatchTable table,
                            int kv_dtype, hipStream_t stream) {
+  CheckKvDtype(kv_dtype);
   // The geometry PrepareAttention accepts, at the decode width (n < 32).
   if (d == 0 || d > 256 || rotary_dim == 0 || rotary_dim > d ||
       rotary_dim % 2 != 0 || kv_heads == 0 ||

@@ -54,10 +54,11 @@ inline constexpr std::size_t kKvQ8ScaleBytes = sizeof(std::uint16_t);
 /// largest f16 for which that holds (the next one, 516, overflows). The writer
 /// clamps the quotient `amax / 127` to this before rounding it, so a block
 /// whose largest value is above 127 * 515.5 saturates at +-65,468 rather than
-/// overflowing a scale to infinity. A block with no finite positive magnitude
-/// (all zero, NaN or infinite) stores a zero scale and zero codes, and it
-/// decodes as zero, never as NaN; a block mixing a NaN with finite values is
-/// quantized from the finite values and the NaN lane saturates to the clamp.
+/// overflowing a scale to infinity. A block whose maximum magnitude is not a
+/// finite positive number (all zero, NaN or infinite) stores a zero scale and
+/// zero codes, and it decodes as zero, never as NaN; a block mixing a NaN with
+/// finite values is quantized from the finite values and the NaN lane
+/// saturates to the clamp.
 inline constexpr float kKvQ8MaxScale = 515.5F;
 /// Largest scale a Q6_0 block may store: 31 * 2112 = 65,472 <= 65,504, while
 /// the next f16 scale (2,114) gives 31 * 2,114 = 65,534 > 65,504; 2,112 is

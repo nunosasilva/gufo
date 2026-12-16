@@ -2,9 +2,9 @@
 #define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_KERNELS_COMMON_HIP_HPP_
 
 // Device helpers and kernels that more than one of the qwen4exp kernel units
-// (kernels*.hip.cpp) launch. Private to those units: everything is in an
-// anonymous namespace, so each unit compiles its own copy, as when they were
-// one file.
+// (kernels*.hip.cpp) launch, plus the inline runtime storage-selector helpers.
+// The device helpers and kernels are in an anonymous namespace, so each unit
+// compiles its own copy, as when they were one file.
 
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>

@@ -38,11 +38,12 @@ static_assert(!qfn::KvQuantizable(48));
 static_assert(qfn::KvQ6Aligned(256) && qfn::KvQ6Aligned(512));
 static_assert(!qfn::KvQ6Aligned(96));
 
-// The two geometry rejections the engines rely on, each at both entry points
+// The geometry guards the engines rely on, each at both entry points
 // (Model::Load and DeclareSessionState): the supported geometry passes, and a
-// head that is not whole blocks, a head wider than the kernels stage, and a
-// rotary width below one warp of pairs are all refused. A regression here is a
-// wrong-scale write or a zero-wave launch, so these are compile-time.
+// head that is not whole blocks, a head wider than the kernels stage, a rotary
+// width that is not a positive multiple of a warp of pairs, and a Q6_0 row not
+// divisible by 64 are all refused. A regression here is a wrong-scale write or
+// a zero-wave launch, so these are compile-time.
 static_assert(qfn::KvQuantGeometry(256, 64));
 static_assert(!qfn::KvQuantGeometry(200, 64));  // head is not whole 32-blocks
 static_assert(!qfn::KvQuantGeometry(512, 64));  // head wider than the staging
