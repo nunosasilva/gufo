@@ -287,7 +287,8 @@ the default.
 Measured on `feat/inkling2-kv-q4` at `5b58d311` (rebased from `9594b1cc` via
 `42ab92b2`, `720002c8` and `adb90a36`; ROCm `/opt/rocm/core-10.2`, December 16,
 2026), UD-Q4_K_XL, `ids.bin`, 2,048 prompt positions then 64 greedy tokens,
-`inkling2_kv_dtype_test --kv-dtype <storage> --min-top1 93`; KL over the fp16
+`inkling2_kv_dtype_test --kv-dtype <storage> --min-top1 95` (93 for the Q4
+storages); KL over the fp16
 run's top 64 plus a tail bucket on the tool's 8 sampled positions. gfx1151,
 platform profile `performance`.
 

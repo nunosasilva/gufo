@@ -471,8 +471,8 @@ logits hashes are identical between the two passes of each storage, so the
 stream is fixed. The 2,048 prefill cell is measured hot, reading the second and
 third of three 2,048-token prefills per run (four hot samples per storage,
 spread 0.7% or less), because the cold first pass right after model load reads
-up to ~20% lower; all other cells spread under 4.6% on prefill and under 3.9%
-on decode. Read the prefill columns at depth as parity across the four storages
+lower (2-5% in these runs, more when the clocks are caught mid-ramp); all other
+cells spread under 4.6% on prefill and under 3.9% on decode. Read the prefill columns at depth as parity across the four storages
 and the decode columns as the result. On the same stream the q8_0 column agrees
 with the Q8_0 section's table within 1% at every depth, and so does the f16
 column.
@@ -482,7 +482,7 @@ reaches the K/V bandwidth wall. The flash kernel dequantizes a tile into
 registers and shared memory one step ahead and hides the global loads under the
 previous tile's compute, so f16, with 3.5x the bytes of q4_0, leads the
 quantized storages at every depth: 2,819 against 2,739-2,747 at 2,048 (2.5-2.8%
-ahead), and 4-5% ahead at 32,768 and beyond. The three quantized storages
+ahead), and 3.7-5.2% ahead at 32,768 and beyond. The three quantized storages
 sit within 0.8% of each other (1,488, 1,493 and 1,499 at 200,000 tokens).
 Rewriting the Q4
 unpack to build both f16 patterns of a byte with one `__byte_perm` and one add
@@ -513,8 +513,8 @@ by the row bytes:
 | 1,048,640 (native context) | 33.13 GiB | 17.62 GiB | 13.48 GiB | 9.34 GiB |
 
 Re-checked on `5b58d311` and unchanged. The Q8_0 section above quotes 3.867 GiB
-for q8_0 at 200,704, the same 20 KiB of rows plus the one 32 MiB page group the
-extra 640 rows cross. At the native
+for q8_0 at 200,704 — the 3.835 GiB at 200,064 plus the one 32 MiB page group
+those 640 extra rows cross (their raw rows are 640 x 21,760 B = 13.3 MiB). At the native
 context `q4_0` fits sessions fp16's admission cannot: 16.4 GiB of weights plus
 9.34 GiB per session puts three sessions in a 56 GB GTT, where fp16's 33.1 GiB
 of rows times two does not fit at all.

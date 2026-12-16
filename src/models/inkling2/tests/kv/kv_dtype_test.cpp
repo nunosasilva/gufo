@@ -17,7 +17,7 @@
 //    plus a tail bucket (the QUALITY.md convention). Then it decodes greedily
 //    in both and counts the steps whose token agrees. The top-1 floor is
 //    `--min-top1` (default 95%, the bar Q8_0 clears; the 4-bit storages
-//    measure 95.1% and 93.6%, so a run of either states its own).
+//    measure 93.5% and 93.3%, so a run of either states its own).
 // 3. Prints the state bytes the engine claims for each storage, which is what
 //    the runner's --sessions/--context admission arithmetic uses.
 #include <hip/hip_fp16.h>
@@ -250,9 +250,9 @@ int main(int argc, char** argv) {
         "usage: inkling2_kv_dtype_test --model GGUF --ids ids.bin "
         "[--n N] [--decode K] [--bytes-only] [--min-top1 PCT] "
         "[--kv-dtype q8_0|q4_0|q8_0/q4_0]\n"
-        "  --min-top1 defaults to 95%%, the bar Q8_0 clears (97.2%% over 2,048 "
-        "positions). The opt-in Q4_0 storages measure 95.1%% (q8_0/q4_0) and "
-        "93.6%% (q4_0), so a run of either states its own bar, for example "
+        "  --min-top1 defaults to 95%%, the bar Q8_0 clears (97.1%% over 2,048 "
+        "positions). The opt-in Q4_0 storages measure 93.5%% (q8_0/q4_0) and "
+        "93.3%% (q4_0), so a run of either states its own bar, for example "
         "--min-top1 93.\n");
     return 2;
   }
