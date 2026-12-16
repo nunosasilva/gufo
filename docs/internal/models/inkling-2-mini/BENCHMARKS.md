@@ -355,9 +355,9 @@ quoted.
 Medians of two runs per cell, alternating the dtype order between passes. The
 2,048 prefill cell is measured hot, reading the second and third of three
 2,048-token prefills per run (four hot samples per storage, spread 0.4% or
-less), because the cold first pass right after model load reads up to ~20%
-lower; for the other depths this machine's own spread was under 3.6% on
-prefill and under 3.5% on decode. Its clocks drift over the 40 minutes a sweep
+less), because the cold first pass right after model load reads lower (2-5% in
+these runs, more when the clocks are caught mid-ramp); for the other depths
+this machine's own spread was under 3.6% on prefill and under 3.5% on decode. Its clocks drift over the 40 minutes a sweep
 takes, so differences under a few percent are not resolved.
 
 A second gfx1151 machine (Ryzen AI Max+ 395, 128 GB, `balanced`, reported in
@@ -381,7 +381,7 @@ while the state still has to fit beside the weights, so there the capacity claim
 matters more than the bandwidth one.
 
 Decode is what the storage buys: at 200,000 tokens the eight global-attention
-visits read 6.55 GB of fp16 K/V per token and 3.49 GB quantized, and the
+visits read 6.55 GB of fp16 K/V per token and 3.48 GB quantized, and the
 measured token time falls from 51.1 to 38.4 ms. Prefill pays for it at every
 depth: 3 to 5% slower with Q8_0 (medians -2.8% at 2,048, -4.3% at 32,768, -4.6%
 at 131,072, -5.1% at 200,000), the dequantize in the tile load.
