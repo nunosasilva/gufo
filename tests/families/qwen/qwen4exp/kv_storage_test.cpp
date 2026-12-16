@@ -852,6 +852,13 @@ void BatchPaths() {
     Require(ok, "PrepareAttentionBatch refused the geometry");
     CheckHip(hipDeviceSynchronize(), "PrepareAttentionBatch");
   };
+  // Single-session decode: PrepareAttention with prefill=false and one row
+  // takes PrepareAttentionKernel<1, false, false, dtype>, the same
+  // one-head-per-block decomposition as PrepareAttentionBatch's
+  // <1, false, true, dtype>. prefill=true would launch <4, false, false, dtype>
+  // instead, whose f16 q/gate normalization is not bitwise-stable against the
+  // one-head kernel under fast-math (a few ulp on ROCm 10.2); the batched
+  // decode path replaces the one-head single-row kernel, not the wide one.
   const auto write_single = [&](__half* refk, __half* refv, int dtype) {
     DeviceBuffer<std::uint32_t> pos(kTokens);
     const std::vector<std::uint32_t> positions = {5, 6, 9};
@@ -864,8 +871,8 @@ void BatchPaths() {
           static_cast<std::uint32_t>(stride), gammab.get(), gammab.get(),
           qref.get() + std::size_t{t} * width,
           gref.get() + std::size_t{t} * width, refk, refv, 1, kHeads, kKvHeads,
-          kDim, kRotary, pos.get() + t, 10000.0F, 1e-6F, nullptr, nullptr, true,
-          {}, dtype);
+          kDim, kRotary, pos.get() + t, 10000.0F, 1e-6F, nullptr, nullptr,
+          false, {}, dtype);
       Require(ok, "PrepareAttention reference refused the geometry");
     }
     CheckHip(hipDeviceSynchronize(), "PrepareAttention reference");
