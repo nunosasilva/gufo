@@ -14,9 +14,10 @@ bool DiskWritesSettle(const ComponentTextCache& cache) {
   return !writing();
 }
 // Shared session state (#715): reclaiming state never fails a disk write
-// that reads a session's rows in place. Its rows stay mapped below the
-// write, and its frontier is dropped only after the write publishes, so
-// the conversation comes back from disk.
+// that reads a session's rows in place while that write makes progress. Its
+// rows stay mapped below the write, and its frontier is dropped last (and
+// only past the hold window while the queue still progresses), so the
+// conversation comes back from disk.
 TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
   constexpr std::size_t kPage = mem::kPageBytes;
   struct Gate {
@@ -168,8 +169,8 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
     auto& state = dynamic_cast<State&>(lease->state());
     assert(runner->adapter->RecurrentHash(state.slot) == hash);
   }
-  // A progressing disk write outlives a tiny no-progress window: capture age
-  // alone must not reclaim its frontier or lose its checkpoint.
+  // A progressing disk write outlives a tiny no-progress window: the window's
+  // age alone must not reclaim its frontier or lose its checkpoint.
   {
     const TemporaryDirectory temp2("gufo-component-shared-state-progress-test");
     const TextRunnerDiskCacheOptions disk2{.directory = temp2.path().string(),
@@ -355,8 +356,8 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
                                        prompt4));
       auto snapshot = lease->Capture();
       assert(snapshot);
-      assert(lease->PublishSnapshot(prompt4, std::move(snapshot), false) == 0);
       const auto captured = std::chrono::steady_clock::now();
+      assert(lease->PublishSnapshot(prompt4, std::move(snapshot), false) == 0);
       const auto pending = cache.PendingPublication(prompt4, {});
       assert(pending && pending->checkpoint_id);
       checkpoint = pending->checkpoint_id;
@@ -371,9 +372,10 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
       assert(runner->copies->load(std::memory_order_relaxed) != 0);
       constexpr auto kWait = std::chrono::milliseconds(10);
       const auto hold = kWait * ComponentTextCache::kStateWriteHoldSteps;
-      // At 5 x write_wait the frontier is inside the 10 x hold window and the
-      // queue's 2 ms pieces keep it progressing: reclaim still defers.
-      std::this_thread::sleep_until(captured + kWait * 5);
+      // Inside the hold window the queue's 2 ms pieces keep the write
+      // progressing, so reclaim still defers.
+      std::this_thread::sleep_until(captured + kWait * 3);
+      assert(std::chrono::steady_clock::now() < captured + hold);
       assert(cache.PendingPublication(prompt4, {}, checkpoint));
       const auto mid_copies = runner->copies->load(std::memory_order_relaxed);
       assert(!cache.ReclaimState(4 * kPage, other, nullptr, kWait));
@@ -381,9 +383,16 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
       assert(ledger.ChargeableBytes() == 2 * kPage);
       assert(cache.PendingPublication(prompt4, {}, checkpoint));
       // Past the hold window, while pieces still settle, admission reclaims
-      // the frontier and drops its in-flight write.
-      std::this_thread::sleep_until(captured + hold + kWait * 2);
+      // the frontier and drops its in-flight write. Wait for piece progress
+      // with a deadline instead of a fixed sleep, so a preempted host cannot
+      // make the stalled-queue branch the one that reclaims.
+      const auto deadline = captured + hold + kWait * 20;
+      while ((std::chrono::steady_clock::now() < captured + hold + kWait * 2 ||
+              runner->copies->load(std::memory_order_relaxed) <= mid_copies) &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
       assert(runner->copies->load(std::memory_order_relaxed) > mid_copies);
+      assert(std::chrono::steady_clock::now() >= captured + hold);
       assert(cache.PendingPublication(prompt4, {}, checkpoint));
       assert(cache.ReclaimState(4 * kPage, other, nullptr, kWait));
       assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
