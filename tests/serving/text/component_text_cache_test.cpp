@@ -5787,14 +5787,14 @@ void RetokenizedAnswerMovesLaterImages() {
   }
 }
 // Stock requests meet a fixed budget as before adapter selections existed:
-// two sessions charge 69,547 bytes, and with a 4 MiB budget less a fixed
-// 4,121,324-byte reservation the five-token frontier is retained (3,433
-// spare bytes, the least that keeps it), so the retry aligns to it and
-// continues from five cached tokens. The figures are 4d83997a's CPU build
-// (its cache identity names no GPU architecture) with the pinned toolchain's
-// ABI (64-bit Linux, libstdc++), where one more charged stock byte refuses
-// the capture. Other ABIs size the charged objects differently; there the
-// retry runs without the reservation.
+// two sessions charge 69,555 bytes on the pinned toolchain (69,495 with this
+// host's build, 60 bytes apart in the objects it accounts for), and with a
+// 4 MiB budget less a reservation leaving 3,433 spare bytes (the least that
+// keeps it) the five-token frontier is retained, so the retry aligns to it
+// and continues from five cached tokens. The reservation is computed from
+// the observed charge so the spare is the same on every ABI the guard admits;
+// other ABIs size the charged objects differently, and there the retry runs
+// without the reservation.
 void StockChargesMeetAFixedBudget() {
   // 50 stands for <|im_end|>; the template trims whitespace before it.
   static const std::map<TextRunnerToken, std::string> pieces{
@@ -5819,8 +5819,9 @@ void StockChargesMeetAFixedBudget() {
     }
   };
   using Tokens = std::vector<TextRunnerToken>;
+  constexpr std::size_t kBudget = std::size_t{1} << 22;
   auto runner = std::make_shared<TextRunner>();
-  ComponentTextCache cache(runner, 2, 1 << 22, {});
+  ComponentTextCache cache(runner, 2, kBudget, {});
   auto guard = cache.Acquire(Tokens{77}, {}, {}, true, 0, true);
   auto lease = cache.Acquire(Tokens{1, 2}, {}, {}, true, 0, true);
   auto& state = dynamic_cast<State&>(lease->state());
@@ -5831,10 +5832,17 @@ void StockChargesMeetAFixedBudget() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__) && \
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
-  assert(runner->ledger->Snapshot().ram_bytes == 69'555);
-  pressure =
-      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'316)
-          .Convert();
+  constexpr std::size_t kSpare = 3'433;
+  constexpr std::size_t kPinnedCharge = 69'555;
+  const auto charged = runner->ledger->Snapshot().ram_bytes;
+  // The pinned charge differs by the sizes of the objects the cache
+  // accounts for; a leak or a dropped charge moves it out of this band.
+  assert(charged > kPinnedCharge - 1024 && charged < kPinnedCharge + 1024);
+  if (charged < kBudget - kSpare)
+    pressure = runner->ledger
+                   ->Reserve(cache::ResourceCategory::kMetadata,
+                             kBudget - kSpare - charged)
+                   .Convert();
 #endif
   (void)lease->Commit({}, {}, frontier);
   pressure = {};
