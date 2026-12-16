@@ -68,12 +68,12 @@ __device__ __forceinline__ std::int8_t KvQ8QuantizeLane(float value,
 #pragma unroll
   for (int offset = 16; offset > 0; offset >>= 1)
     amax = fmaxf(amax, XorLane(amax, offset));
-  // A block with no finite positive magnitude (all zero, NaN or infinite)
-  // stores zero scale and zero codes, which decode as zero. A block mixing a
-  // NaN with finite values keeps the finite scale and the NaN lane saturates
-  // to the clamp. Tested *before* any clamp: fminf returns the non-NaN
-  // operand, so clamping a NaN `amax` first would store a saturated block
-  // instead of a zeroed one.
+  // A block whose maximum magnitude is not a finite positive number (all
+  // zero, NaN or infinite) stores zero scale and zero codes, which decode as
+  // zero. A block mixing a NaN with finite values keeps the finite scale and
+  // the NaN lane saturates to the clamp. Tested *before* any clamp: fminf
+  // returns the non-NaN operand, so clamping a NaN `amax` first would store a
+  // saturated block instead of a zeroed one.
   if (!(amax > 0.0f) || !isfinite(amax)) {
     *scale = 0.0f;
     return 0;

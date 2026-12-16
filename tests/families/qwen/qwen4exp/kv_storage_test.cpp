@@ -1105,6 +1105,23 @@ void GuardChecks() {
     q::RerotateKeys(nullptr, nullptr, 0, 1, kKvHeads, kDim, 64, 1, 10000.0F,
                     nullptr, off, off, nullptr, 3);
   });
+  Refuses("PrepareAttention zero-row unknown storage", [] {
+    q::PrepareAttention(nullptr, 2 * (24 + kKvHeads) * kDim, nullptr, nullptr,
+                        nullptr, nullptr, nullptr, nullptr, 0, 24, kKvHeads,
+                        kDim, 64, nullptr, 10000.0F, 1e-5F, nullptr, nullptr,
+                        false, qfn::YarnRope{}, 3);
+  });
+  Refuses("PrepareAttentionBatch zero-row unknown storage", [] {
+    const q::AttentionBatchTable table{nullptr, nullptr};
+    q::PrepareAttentionBatch(nullptr, 2 * (24 + kKvHeads) * kDim, nullptr,
+                             nullptr, nullptr, nullptr, 0, 24, kKvHeads, kDim,
+                             64, 10000.0F, 1e-5F, table, 3, nullptr);
+  });
+  Refuses("RerotateKeys zero-row unknown storage", [] {
+    qfn::YarnRope off;
+    q::RerotateKeys(nullptr, nullptr, 0, 0, kKvHeads, kDim, 64, 1, 10000.0F,
+                    nullptr, off, off, nullptr, 3);
+  });
 }
 
 }  // namespace
