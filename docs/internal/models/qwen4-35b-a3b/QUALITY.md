@@ -274,32 +274,38 @@ change):
 | max \|Δlogit\| | mean 1.36, max 5.85 |
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
-current base is `adb90a36`, and the 41 upstream commits since `720002c8` touch
-`src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
-`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (not
-`tools/ci/kernel-resources.json`), so the pair was taken again on the new base.
-Both trees were built by the same compiler and flags: `origin/main` at
-`adb90a36` has no `--kv-dtype` option (f16 is its only storage), while this head
-at the same base passes `--kv-dtype f16` explicitly. The probe dump over
-`docs/models/qwen4-35b-a3b.md` (1,158 tokens, full 248,320-token vocabulary,
+current base is `5b58d311`; the upstream commits since `adb90a36` include three
+touching `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
+`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (#2058, #2067
+and #2070; none touches `tools/ci/kernel-resources.json`), so the pair was
+taken again on the new base. Both trees were built by the same compiler and
+flags (ROCm 10.2): `origin/main` at `5b58d311` has no `--kv-dtype` option (f16
+is its only storage), while this head at the same base passes `--kv-dtype f16`
+explicitly. The probe dump over the 1,158-token prompt fixture
+(`docs/models/qwen4-35b-a3b.md` at `8a210c8d`, sha256 `764c71d9…`; the current
+page's expanded paragraph tokenizes to 1,186; full 248,320-token vocabulary,
 batch 512) is byte-identical:
 
 ```
-origin/main adb90a36  sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
-this head             sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+origin/main 5b58d311  sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
+this head             sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
 ```
 
-Greedy server responses at one and eight concurrent requests also match byte
-for byte, token logprobs included, while the batched decode path is active
-(`plan=batched-w8/w7/w5/w4/w3/w2`); the two response JSON files share sha256
-`d2476dde…`. On the previous base the same probe dump also matched (1,522
-tokens, sha256 `915588a9…` against parent `f8c18ac5`), so the Q8_0 additions
-leave the default storage's output alone on both bases. One prompt at one
-context, teacher-forced, is what these figures are, not a guarantee about every
-output. The 892-token divergence table above and the checkpoint and YaRN runs below
-predate the rebase onto `adb90a36` and were not retaken; the new-base Q8_0 probe
-over the same 1,158-token prompt agrees on 1,123 of 1,158 next tokens (96.98%)
-at mean full-vocabulary KL 8.623e-3.
+On `adb90a36`, greedy server responses at one and eight concurrent requests
+also matched byte for byte, token logprobs included, while the batched decode
+path was active (`plan=batched-w8/w7/w5/w4/w3/w2`); the two response JSON files
+share sha256 `d2476dde…`; not retaken on `5b58d311`. On the previous base the
+same probe dump also matched (1,522 tokens, sha256 `915588a9…` against parent
+`f8c18ac5`), and on `adb90a36` the 1,158-token dump was `98443a71…` with the
+Q8_0 probe agreeing on 1,123 of 1,158 next tokens (96.98%) at mean
+full-vocabulary KL 8.623e-3, so the Q8_0 additions leave the default storage's
+output alone on every base tested. One prompt at one context, teacher-forced,
+is what these figures are, not a guarantee about every output. The 892-token
+divergence table above and the checkpoint and YaRN runs below predate the
+rebase onto `adb90a36` and were not retaken on `adb90a36` or `5b58d311`. On
+`5b58d311` the Q8_0 probe over the same 1,158-token prompt agrees on 1,119 of
+1,158 next tokens (96.63%) at mean full-vocabulary KL 9.859e-3 (median
+1.714e-3, p95 3.908e-2, max 1.063; max |Δlogit| 6.500).
 
 The claim to quote is therefore *this branch's diff leaves the f16 dump alone*,
 which stays true however far `main` moves. Re-take the pair only if a commit
