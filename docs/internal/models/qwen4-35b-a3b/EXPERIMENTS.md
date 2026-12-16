@@ -1,9 +1,10 @@
 # Qwen4 35B-A3B experiments
 
-As of December 12, 2026.
+As of December 16, 2026.
 
 | Change | Outcome |
 | --- | --- |
+| Progress-aware state reclaim on 180 K × 6 speculative checkpoints, December 15–16 | **Retained**: `ReclaimState` defers a writing frontier while the persistence queue makes progress instead of 30 s after capture (`StreamedStore::Write` progress stamp). Fresh server and cache, `--sessions 8 --context 200704 --kv-dtype q8_0 --cache-ram-bytes off --cache-disk-bytes 107374182400`, 6 × 178,692-token prompts prepare → 30 s → decode: on `5b58d311` MTP 6/6 and DFlash2 6/6 disk restores (was 4/6 before the fix), every request restoring `cached_tokens=178688`, 8 `state_reclaimed` lines per mode with `dropped_writes=0`, zero prompt `persistence_incomplete`; prefill walls 412.5 s / 407.4 s, decode walls 29.1 s / 34.8 s (one slow request per mode; the other five 5.6–13.2 s). |
 | Text LoRA up to rank 512 with the F16 tile in passes of 64 ranks, December 12 | **Retained.** On 2,048 rows of the 4,096-wide mixer at rank 512 the tile took 2.54 ms against 17.17 ms for the original kernel with F16 input, and 8.04 ms against 315 ms for 16,384 routed slots (hot `low_rank_bench`, gfx1151). All dense pairs in both OS-Software adapters use the F16 tile. See the [server runs](BENCHMARKS.md#text-lora-above-rank-64-december-12-2026). |
 | Tiled indexed text LoRA prefill above rank 4, December 12 | **Retained.** Each tile uses one expert's factors and the existing padded slot map. At rank 64 the 16,384-slot update fell from 20.700 to 2.263 ms hot. See the [paired server runs](BENCHMARKS.md#indexed-text-lora-prefill-december-12-2026) and [logits comparison](QUALITY.md#indexed-text-lora-prefill-december-12-2026). |
 | Tiled dense text LoRA prefill above rank 4, December 12 | **Retained.** At rank 50 on 2,048 rows, B rows are 4-byte aligned and load two halves at a time. The mixer fell from 1,252 to 233 µs with F16 input and from 1,293 to 557 µs with FP32 input (hot `low_rank_bench`, F16 factors, gfx1151). At rank 16, FP32 input on the 4,096-wide mixer took 536 µs through the tile against 444 µs before. It still takes the tile from rank 16, the same as the other wide sites. See the [paired server runs](BENCHMARKS.md#tiled-text-lora-prefill-december-12-2026). |
