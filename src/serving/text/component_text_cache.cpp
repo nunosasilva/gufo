@@ -4384,11 +4384,9 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     return true;
   const auto start = Clock::now();
   std::size_t tail_bytes = 0, frontier_bytes = 0, frontiers = 0;
-  // Frontiers kept for a disk write still reading them, and those dropped
-  // with their write after `write_wait`.
+  // Frontiers held for a reading disk write, and those dropped with it.
   std::size_t deferred = 0, dropped_writes = 0;
-  // Where the time goes: unmapping waits for the device; reassigning a slot
-  // copies rows checkpoints still borrow from it.
+  // Time: unmapping waits for the device, reassigning copies borrowed rows.
   double unmap_ms = 0, reassign_ms = 0;
   const auto since = [](Clock::time_point t) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
@@ -4412,14 +4410,13 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
                     .count()));
   };
   // 1. Pages mapped past each session's need: ahead mappings and an older,
-  // longer conversation's rows. No state is lost. Busy sessions have no
-  // work in flight here either, and their need covers what they write. A
-  // session without a live frontier may still lend rows past its need to
-  // checkpoints that have not copied them (an uncommitted release keeps
-  // them borrowed): those go through reassignment below, which preserves
-  // them first. A disk write that reads rows in place keeps them mapped
-  // until it finishes: unmapped, its later pieces would read pages mapped
-  // again, zeroed.
+  // longer conversation's rows. No state is lost. Busy sessions have no work
+  // in flight here either, and their need covers what they write. A session
+  // without a live frontier may still lend rows past its need to checkpoints
+  // that have not copied them (an uncommitted release keeps them borrowed):
+  // those go through reassignment below, which preserves them first. A disk
+  // write that reads rows in place keeps them mapped until it finishes:
+  // unmapped, its later pieces would read pages mapped again, zeroed.
   std::vector<std::pair<Impl::Entry*, std::size_t>> tails;
   {
     const std::lock_guard lock(impl_->mutex);
@@ -4442,8 +4439,10 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   // 2. Idle sessions' live frontiers, cheapest to lose first (the order
   // cold admission takes slots in), never the frontier this prompt would
   // continue. Reassigning preserves borrowed checkpoints; a frontier a disk
-  // write still reads goes last and stays while the queue makes piece
-  // progress, not capture age; a zero wait or write_wait stall drops it.
+  // write still reads goes last. Age is not progress, but progress cannot
+  // hold a frontier forever; past the hold window admission reclaims it even
+  // while progressing, so a saturated queue cannot defer admission without
+  // bound, and a queue stalled for `write_wait` is reclaimed at `write_wait`.
   std::optional<std::size_t> keep;
   struct Candidate {
     Impl::Entry* entry;
@@ -4475,10 +4474,11 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     });
   }
   const auto now = Clock::now();
+  const auto hold = write_wait * kStateWriteHoldSteps;
   const bool progressing = write_wait.count() > 0 && impl_->queue &&
                            now - impl_->queue->LastProgress() < write_wait;
   for (const auto& [entry, writing] : order) {
-    if (writing && (lossless || progressing)) {
+    if (writing && (lossless || (progressing && now - *writing < hold))) {
       ++deferred;
       continue;
     }
