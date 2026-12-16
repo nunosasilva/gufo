@@ -603,7 +603,7 @@ KiB per token differ.
 Quality, speed and the guards are the engine's and are measured on
 [Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache): 96.63% next-token
 agreement over a 1,158-token prompt at mean full-vocabulary KL 9.86e-3 on the
-`5b58d311` probe, prefill 2% slower at depth 0 and 6.7% at 200,000 tokens and
-decode unchanged within noise
+`5b58d311` probe, prefill 3.5% slower at depth 0 and 6.0% at 200,000 tokens,
+and decode 1.5-2.1% lower in the mean with near-touching run ranges
 ([benchmarks](../qwen4-35b-a3b/BENCHMARKS.md#q8_0-kv-cache)). No separate
 Flash-Next probe or benchmark has been run.

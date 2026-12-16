@@ -447,7 +447,7 @@ three runs); the three logged invocations per storage are the table below.
 | 200,000 | 2,709 ± 16 | 2,545 ± 9 (−6.0%) | 56.9 ± 0.7 | 56.1 ± 0.5 (−1.5%) |
 
 The f16 and q8_0 prefill columns are both 4–8% lower than the `adb90a36`
-re-measure on this base and toolchain, while decode is 0.3–3.5% higher; the
+re-measure (taken on ROCm 10.1), while decode is 0.3–3.6% higher; the
 paired q8_0/f16 differences are the storage cost. The shallow q8_0 decode mean
 is 2.1% lower (`60.7` against `62.0`), with f16's four runs 61.6–62.4 tok/s and
 q8_0's 59.6–61.6: the best q8_0 run meets the worst f16 one, so the shallow
@@ -540,7 +540,7 @@ or six groups to seven and a 2,048-token prompt from three groups to four.
 The cadence code is the same as the pre-rebase 8-slot branch's
 (`src/runtime/sched/policy.cpp`, `tests/runtime/sched/policy_test.cpp`,
 `kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`);
-`src/runtime/sched/policy.hpp` differs only in the comment citing this section.
+`src/runtime/sched/policy.hpp` differs only in its comment.
 The 250 vs 200 ms comparison was re-measured on `5b58d311` with ROCm 10.2 on
 December 16, 2026; the 167 ms rung and the earlier ladder below are the
 December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36` or
@@ -560,7 +560,8 @@ checks: decode streams cache hits, prefills misses, streams token-identical to
 a no-prefill reference cohort, and group counts equal to the policy's
 arithmetic over the calibration pass (3/4 groups at 2,048 tokens, 6/7 at
 8,192–131,072, where 200 ms's predicted 7 differs from the uncalibrated fallback
-of 8). The box drifted during the hour (solo reference drift −4.5 to −26.5 %
+of 8; the 2,048-token cells predict 4 at either rung and at the fallback, so
+the group check is evidence only at 8,192–131,072). The box drifted during the hour (solo reference drift −4.5 to −26.5 %
 across the four sweep runs, the first run's opening reference cold), so the
 2,048-token cells are the noisiest and the signs matter more than the exact
 percentages.
@@ -593,8 +594,8 @@ What the re-measure says:
   decoders over 8 k–128 k; the 2,048-token cells read +24 % and +31 %, wider
   spreads), and the longest decoder wait falls 6.5–31 %. The decode gain is
   smaller than the original sweep's 14–27 % on the pre-rebase branch; on this
-  base and hour the same two extra yield rounds (12 → 14 at 8 k, 42 → 50 at
-  32 k, 162 → 194 at 128 k) move the decoders less.
+  base and hour the one extra yield round per 4,096-row pass (12 → 14 at 8 k,
+  42 → 50 at 32 k, 162 → 194 at 128 k) moves the decoders less.
 * **The yield lends time; it does not steal work.** The server's own prefill
   clock moves at most 1.2 % in the five 8 k–128 k cells (−1.2 to +0.2 %); the
   two 2,048-token cells are noisy and read 2.7–4.2 % higher at 200 ms over

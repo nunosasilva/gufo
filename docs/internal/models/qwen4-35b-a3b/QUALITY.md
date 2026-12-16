@@ -255,7 +255,7 @@ replay on every qwen4exp quant. With `No explanation.` added, the case keeps
 `--kv-dtype q8_0` stores the ten full-attention layers' persistent K/V rows as
 Q8_0 (`[16 fp16 scales][512 int8]` per 512-value row, 544 B instead of 1,024 B;
 `src/families/qwen/qwen4exp_engine/kv_layout.hpp`). The default stays f16: the
-storage is a memory trade with a prefill cost and a smaller decode cost, not a
+storage is a memory trade with a prefill cost and little decode change, not a
 speedup, because the block-selection indexer caps what decode reads (see
 BENCHMARKS).
 
