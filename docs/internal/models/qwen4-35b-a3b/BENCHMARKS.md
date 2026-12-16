@@ -402,8 +402,36 @@ and 20.0 KiB as f16; the indexer's pooled keys and the predictor's one
 attention block add the same 2.7 KiB as in the q8_0 paragraph, for **10.8 KiB**
 of state per token against 13.3 KiB as q8_0 and 22.7 KiB as f16. Like q8_0, a
 416 B row does not divide a 2 MiB cache page, so q6_0 captures copy instead of
-sharing pages. Timing has not been measured yet: only the fidelity gate exists
-(QUALITY.md), and a perf pass would follow if the storage is accepted.
+sharing pages. The engine's load accounting matches the rows: a 200,704-token
+session reserves 2,146 MiB as q6_0 against 2,666 MiB as q8_0, the 520 MiB
+difference being the 490 MiB row saving plus page rounding (a 4,096-token
+q6_0 session reserves 70 MiB).
+
+Re-measured on `5b58d311` at `cfd8c6df` with ROCm 10.2 on December 16, 2026
+on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
+`performance`, UD-Q4_K_XL, the same protocol as the q8_0 table: three
+`gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
+`-d 0`, one `-d 200000` — so each cell is four runs; means and standard
+deviations over those four runs. One first f16 `-d 0,200000` invocation was
+discarded and retaken after its first prefill ran before the GPU clocks settled
+(1,347 tok/s against 3,354 in its second rep); the three logged invocations per
+storage are the table below.
+
+| Depth | pp2048 f16 | pp2048 q8_0 | pp2048 q6_0 | tg64 f16 | tg64 q8_0 | tg64 q6_0 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 3,353 ± 40 | 3,204 ± 120 (−4.4%) | 3,186 ± 108 (−5.0%) | 61.6 ± 1.0 | 60.7 ± 1.1 (−1.5%) | 60.8 ± 1.1 (−1.2%) |
+| 200,000 | 2,674 ± 37 | 2,512 ± 15 (−6.1%) | 2,495 ± 12 (−6.7%) | 57.0 ± 0.6 | 56.0 ± 0.6 (−1.6%) | 56.2 ± 0.6 (−1.3%) |
+
+Percentages are against the same session's f16 mean. Against q8_0 directly,
+q6_0's prefill is 0.56% lower at depth 0 and 0.66% lower at 200,000, and its
+decode is 0.27% and 0.37% higher; the four-run ranges overlap in every cell.
+So **q6_0 matches q8_0 in speed on this model**: its 23.5% smaller rows buy no
+measurable speedup, because decode is bounded by the resident weights and the
+indexer's tile cap rather than K/V bandwidth, and prefill takes the same split
+`Dense + PrepareAttention` route as q8_0. Against f16 both quantized storages
+cost 4–7% prefill and 1–2% decode. Q6_0 is a capacity option only: 19% less
+state per token (10.8 against 13.3 KiB, 1.555 against 2.034 GiB of K/V at
+200,704), at 1.23× q8_0's mean KL (QUALITY.md).
 
 ## Prefill yield cadence (December 14, 2026; re-measured December 16, 2026)
 
