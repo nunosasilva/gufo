@@ -432,40 +432,47 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-Re-measured on `adb90a36` on December 15, 2026 on this host (Ryzen AI MAX+ 392,
-gfx1151, 64 GB), platform profile `performance`, UD-Q4_K_XL, three
-`gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
-`-d 0`, one `-d 200000` — so each cell is four repetitions; means and standard
-deviations over those four runs. Not re-measured on `5b58d311`.
+Re-measured on `5b58d311` with ROCm 10.2 on December 16, 2026 on this host
+(Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
+UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
+`-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four repetitions;
+means and standard deviations over those four runs. One first f16
+`-d 0,200000` invocation was discarded and retaken after its first prefill ran
+before the GPU clocks settled (1,635 tok/s against 3,290–3,362 in the other
+three runs); the three logged invocations per storage are the table below.
 
 | Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 3,596 ± 68 | 3,522 ± 24 (−2.0%) | 61.3 ± 1.1 | 60.5 ± 1.1 (−1.3%) |
-| 200,000 | 2,844 ± 38 | 2,652 ± 6 (−6.7%) | 54.9 ± 2.3 | 55.9 ± 0.7 (+1.7%) |
+| 0 | 3,361 ± 18 | 3,244 ± 64 (−3.5%) | 62.0 ± 0.4 | 60.7 ± 1.0 (−2.1%) |
+| 200,000 | 2,709 ± 16 | 2,545 ± 9 (−6.0%) | 56.9 ± 0.7 | 56.1 ± 0.5 (−1.5%) |
 
-The shallow q8_0 decode mean is 1.3% lower (`60.5` against `61.3`), below the
-2.0% prefill loss there, but the four-run ranges overlap (f16 60.2–62.3,
-q8_0 59.4–61.5), so no shallow decode loss is established either. At 200,000
-tokens the four q8_0 runs read 54.9, 56.1, 56.2 and 56.3 tok/s against f16's
-52.1, 54.0, 56.6 and 57.1, so those ranges overlap too and the earlier 2–3%
-decode loss did not reproduce on this base. The mechanism is still the same
-per-key-tile staging described below: a deeper context reads more tiles, though
-the indexer's extent bounds how many a decode step reads, so any loss stays
-small beside the prefill cost. In the prefill column the sign reproduces
-across pairs: the 200,000-token q8_0 runs read 2,645 to 2,659 tok/s against
-f16's 2,801 to 2,878, so quote its magnitude as −6 to −8% rather than exactly
-−6.7%. Two things cost this, and their sizes differ with depth. At a wide
-batch the f16 run keeps the fused `AttentionF16Gemm` (projection, norm and
-RoPE in one WMMA launch) and q8_0 takes `Dense + PrepareAttention`, because
-that epilogue cannot quantize in place: a roughly constant per-token cost,
-which the shallow cell's lower q8_0 mean is consistent with. At depth a second,
-per-key-tile cost adds to it: staging a quantized tile is an 8-byte load plus
-its scale, one conversion to half per value and one packed half2 multiply per
-pair, where f16 copies one 16-byte `uint4`; a deep prefill walks every key of
-the context for every query tile. That is why the penalty
-grows with context, and why decode's loss stays small until the context is
-deep: the indexer caps how many tiles a decode step reads, and a deeper context
-reads more of them (the f16 column moves from 61.3 to 54.9 over 200,000
+The f16 and q8_0 prefill columns are both 4–8% lower than the `adb90a36`
+re-measure on this base and toolchain, while decode is 0.3–3.5% higher; the
+paired q8_0/f16 differences are the storage cost. The shallow q8_0 decode mean
+is 2.1% lower (`60.7` against `62.0`), with f16's four runs 61.6–62.4 tok/s and
+q8_0's 59.6–61.6: the best q8_0 run meets the worst f16 one, so the shallow
+loss is about 2% and the spread almost spans it. At 200,000 tokens the four
+q8_0 runs read 55.4, 56.0, 56.4 and 56.5 tok/s against f16's 55.9, 57.2, 57.3
+and 57.3, so those ranges overlap and the deep decode difference is not
+separated either (the mean is 1.5% lower here, and it was 1.7% higher on
+`adb90a36`); the earlier 2–3% deep decode loss still does not reproduce. The
+mechanism is still the same per-key-tile staging described below: a deeper
+context reads more tiles, though the indexer's extent bounds how many a decode
+step reads, so any loss stays small beside the prefill cost. In the prefill
+column the sign is separated at both depths: shallow q8_0 runs read 3,185–3,300
+tok/s against f16's 3,337–3,378 (mean −3.5%), and the 200,000-token q8_0 runs
+read 2,533–2,555 against f16's 2,686–2,720 (mean −6.0%), so quote the deep
+magnitude as −5 to −7%. Two things cost this, and their sizes differ with
+depth. At a wide batch the f16 run keeps the fused `AttentionF16Gemm`
+(projection, norm and RoPE in one WMMA launch) and q8_0 takes `Dense + PrepareAttention`, because that epilogue cannot quantize in place: a roughly
+constant per-token cost, which the shallow cell's lower q8_0 mean is consistent
+with. At depth a second, per-key-tile cost adds to it: staging a quantized tile
+is an 8-byte load plus its scale, one conversion to half per value and one
+packed half2 multiply per pair, where f16 copies one 16-byte `uint4`; a deep
+prefill walks every key of the context for every query tile. That is why the
+penalty grows with context, and why decode's loss stays small until the context
+is deep: the indexer caps how many tiles a decode step reads, and a deeper
+context reads more of them (the f16 column moves from 62.0 to 56.9 over 200,000
 tokens). **The storage is a memory trade that costs prefill and can cost a
 little decode, not a speedup.** No Q8_0 kernel instantiation spills: `check-kernel-resources.py
 --report` gives 0 B of scratch for all five families, the same as their f16
@@ -485,7 +492,8 @@ all sessions warmed first:
 | 8 | 24.3 | 194.1 | 23.9 | 191.4 |
 
 Measured before the rebase onto `adb90a36` (head with parent `f8c18ac5`) and
-not retaken on `adb90a36` or `5b58d311`, so the eight-user row is the cell that exercises
+not retaken on `adb90a36` or `5b58d311` (including this re-measure), so the
+eight-user row is the cell that exercises
 `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
 the single-session means above. The spread is larger than the differences: the
@@ -517,13 +525,7 @@ state and private buffers are counted. Eight against five is the honest pair for
 516-token prefix is 88,207,536 B as f16 and 83,253,936 B as q8_0, the
 difference being exactly `516 × 10 × 2 × 480`.
 
-## Prefill yield cadence (December 14, 2026)
-
-Measured on the pre-rebase 8-slot branch, whose cadence code is the same as this
-branch's (`src/runtime/sched/policy.cpp`, `tests/runtime/sched/policy_test.cpp`,
-`kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`);
-`src/runtime/sched/policy.hpp` differs only in the comment citing this section.
-Not retaken on `adb90a36` or `5b58d311`.
+## Prefill yield cadence (December 14, 2026; re-measured December 16, 2026)
 
 A prompt that prefills beside decoders is split by layers, with one decode round
 between groups, so a decoder waits one group rather than one 4,096-row pass. A
@@ -534,6 +536,77 @@ a pass of at most 512 tokens — a cached continuation, or a prompt's tail — i
 sized by the depth it attends over against `kShortPassDecoderWait` (250 ms).
 The target is **200 ms**, from 250 ms, which takes a 4,096-row pass from five
 or six groups to seven and a 2,048-token prompt from three groups to four.
+
+The cadence code is the same as the pre-rebase 8-slot branch's
+(`src/runtime/sched/policy.cpp`, `tests/runtime/sched/policy_test.cpp`,
+`kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`);
+`src/runtime/sched/policy.hpp` differs only in the comment citing this section.
+The 250 vs 200 ms comparison was re-measured on `5b58d311` with ROCm 10.2 on
+December 16, 2026; the 167 ms rung and the earlier ladder below are the
+December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36` or
+`5b58d311`.
+
+### Re-measured on 5b58d311 (December 16, 2026, ROCm 10.2)
+
+Two binaries built from `109959fc` differ only in `kTargetDecoderWait`
+(250 vs 200 ms; `kShortPassDecoderWait` stays 250 ms). Measured with
+`tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V, MTP, 8
+sessions, `--think off`, `--max-pending-per-client 8`,
+`--cache-ram-bytes 2147483648`), a cold prompt fired 96 tokens into a greedy
+decode stream, two passes in opposite order with 250 ms measured first and last,
+and two depth-cell passes in opposing order for 131,072/4 decoders; medians
+below with the spread across the two passes. Every cell passed the tool's
+checks: decode streams cache hits, prefills misses, streams token-identical to
+a no-prefill reference cohort, and group counts equal to the policy's
+arithmetic over the calibration pass (3/4 groups at 2,048 tokens, 6/7 at
+8,192–131,072, where 200 ms's predicted 7 differs from the uncalibrated fallback
+of 8). The box drifted during the hour (solo reference drift −4.5 to −26.5 %
+across the four sweep runs, the first run's opening reference cold), so the
+2,048-token cells are the noisiest and the signs matter more than the exact
+percentages.
+
+| cold prompt | dec | groups 250 → 200 | prefill wall 250 (spread) | prefill wall 200 (spread) | vs 250 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 1 | 3 → 4 | 2,023 (2,005–2,042) | 1,956 (1,833–2,078) | −3.4 % |
+| 8,192 | 1 | 6 → 7 | 2,470 (2,435–2,505) | 2,453 (2,411–2,494) | −0.7 % |
+| 32,768 | 1 | 6 → 7 | 2,450 (2,450–2,451) | 2,410 (2,406–2,413) | −1.7 % |
+| 2,048 | 4 | 3 → 4 | 2,093 (1,992–2,194) | 2,032 (1,928–2,135) | −2.9 % |
+| 8,192 | 4 | 6 → 7 | 2,398 (2,384–2,413) | 2,339 (2,276–2,402) | −2.5 % |
+| 32,768 | 4 | 6 → 7 | 2,333 (2,318–2,349) | 2,292 (2,280–2,305) | −1.8 % |
+| 131,072 | 4 | 6 → 7 | 2,243 (2,240–2,245) | 2,216 (2,212–2,220) | −1.2 % |
+
+| cold prompt | dec | work 250 → 200 | decode during 250 (spread) | decode during 200 (spread) | vs 250 | longest wait 250 → 200 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 1 | 2,429 → 2,531 (+4.2 %, noisy) | 19.8 (18.9–20.6) | 24.5 (20.6–28.4) | +24 % | 380 → 261 ms |
+| 8,192 | 1 | 2,875 → 2,866 (−0.3 %) | 17.2 (16.9–17.4) | 17.7 (16.8–18.6) | +2.8 % | 308 → 288 ms |
+| 32,768 | 1 | 2,762 → 2,764 (+0.1 %) | 14.9 (14.7–15.1) | 16.9 (16.7–17.0) | +13 % | 339 → 303 ms |
+| 2,048 | 4 | 2,738 → 2,812 (+2.7 %, noisy) | 69.7 (62.3–77.1) | 91.3 (86.6–95.9) | +31 % | 343 → 241 ms |
+| 8,192 | 4 | 2,899 → 2,865 (−1.2 %) | 50.9 (49.5–52.4) | 55.1 (50.5–59.7) | +8.2 % | 327 → 298 ms |
+| 32,768 | 4 | 2,759 → 2,765 (+0.2 %) | 51.3 (49.9–52.6) | 56.5 (54.6–58.4) | +10 % | 364 → 318 ms |
+| 131,072 | 4 | 2,608 → 2,613 (+0.2 %) | 42.5 (41.6–43.4) | 47.1 (46.1–48.1) | +11 % | 389 → 349 ms |
+
+What the re-measure says:
+
+* **The served prompt pays 0.7–3.4 % and gets 3–13 % more decode in the long
+  cells, with wait down 6.5–31 %.** Every cell moves the same way: wall falls
+  0.7–3.4 %, decode delivered during the pass rises (+2.8 to +13 % at 1 and 4
+  decoders over 8 k–128 k; the 2,048-token cells read +24 % and +31 %, wider
+  spreads), and the longest decoder wait falls 6.5–31 %. The decode gain is
+  smaller than the original sweep's 14–27 % on the pre-rebase branch; on this
+  base and hour the same two extra yield rounds (12 → 14 at 8 k, 42 → 50 at
+  32 k, 162 → 194 at 128 k) move the decoders less.
+* **The yield lends time; it does not steal work.** The server's own prefill
+  clock moves at most 1.2 % in the five 8 k–128 k cells (−1.2 to +0.2 %); the
+  two 2,048-token cells are noisy and read 2.7–4.2 % higher at 200 ms over
+  14–24 % spreads. `lost_ms` per decoder stays in the same 316–386 ms per
+  1,000 prompt tokens band at both rungs in the long cells (2,048: 274–414).
+* **Total progress falls in every cell**: prompt tokens plus every decoder's
+  tokens per second of wall falls 0.7 % (8,192/1) to 3.1 % (2,048/1), and
+  1.0–2.3 % in the other long cells (128 k: 2,285 → 2,263). This divides the
+  box's time differently at slightly worse than the serial exchange rate; it
+  does not reclaim idle time.
+
+### Original sweep (pre-rebase 8-slot branch, December 14, 2026)
 
 Measured with `tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V,
 MTP, 8 sessions), a cold prompt fired 96 tokens into a greedy decode stream,
