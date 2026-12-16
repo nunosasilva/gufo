@@ -338,8 +338,12 @@ layered prefills and six in-pass checkpoints with `worst compared max |dlogit|
 verification, draft and propose batch checks with 0 mismatches.
 `inkling2_kv_contract_test` runs both Q8_0 and Q6_0 through readers, mutations
 and writers, plus the row-format phase (non-finite blocks, saturation,
-subnormal/underflow and requantise fixed point). Timing has not been measured
-yet; a follow-up will run `inkling2_bench`.
+subnormal/underflow and requantise fixed point). Timing on `dddf0988`
+([benchmarks](BENCHMARKS.md#q6_0-kv-cache-december-2026)): against `q8_0` at
+32,768-200,000 tokens of depth, `q6_0` costs 2.4-3.7% prefill, gains 5.2% and
+6.3% decode at 131,072 and 200,000 (a wash at 32,768, -1.1% at 2,048) and stays
+7.4-8.4% behind f16 prefill at depth. It is a capacity option with a modest
+deep-decode bonus, not a replacement for `q8_0` overall.
 
 ## Functional suites
 
