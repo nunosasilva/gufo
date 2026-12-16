@@ -332,9 +332,9 @@ where the [model page](../../../models/qwen3.8-flash-next.md)'s 27.5 and 16.3
 KiB per token differ.
 
 Quality, speed and the guards are the engine's and are measured on
-[Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache): 96.98% next-token
-agreement over a 1,158-token prompt at mean full-vocabulary KL 8.62e-3 on the
-new-base probe, prefill 2% slower at depth 0 and 6.7% at 200,000 tokens and
+[Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache): 96.63% next-token
+agreement over a 1,158-token prompt at mean full-vocabulary KL 9.86e-3 on the
+`5b58d311` probe, prefill 2% slower at depth 0 and 6.7% at 200,000 tokens and
 decode unchanged within noise
 ([benchmarks](../qwen4-35b-a3b/BENCHMARKS.md#q8_0-kv-cache)). No separate
 Flash-Next probe or benchmark has been run.

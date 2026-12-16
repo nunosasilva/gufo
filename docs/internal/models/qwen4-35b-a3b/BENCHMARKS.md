@@ -293,7 +293,7 @@ Re-measured on `adb90a36` on December 15, 2026 on this host (Ryzen AI MAX+ 392,
 gfx1151, 64 GB), platform profile `performance`, UD-Q4_K_XL, three
 `gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
 `-d 0`, one `-d 200000` — so each cell is four repetitions; means and standard
-deviations over those four runs.
+deviations over those four runs. Not re-measured on `5b58d311`.
 
 | Depth | pp2048 f16 | pp2048 q8_0 | tg64 f16 | tg64 q8_0 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -342,7 +342,7 @@ all sessions warmed first:
 | 8 | 24.3 | 194.1 | 23.9 | 191.4 |
 
 Measured before the rebase onto `adb90a36` (head with parent `f8c18ac5`) and
-not retaken, so the eight-user row is the cell that exercises
+not retaken on `adb90a36` or `5b58d311`, so the eight-user row is the cell that exercises
 `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
 the single-session means above. The spread is larger than the differences: the
