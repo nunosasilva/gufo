@@ -151,7 +151,7 @@
       "providers": [
         "qwen4-35b-a3b-q4"
       ],
-      "help": "Storage of the trunk's persistent K/V rows: f16 (default) or q8_0, which stores those rows as Q8_0 (544 B against 1,024 B per row), cutting the session state per token by about 41%; the predictor's own rows and the indexer's pools stay f16"
+      "help": "Storage of the trunk's persistent K/V rows: f16 (default), q8_0 (544 B per K/V row) or q6_0 (416 B per K/V row; the model's f16 row is 1,024 B); the predictor's own rows and the indexer's pools stay f16"
     },
     {
       "name": "--dflash-model",

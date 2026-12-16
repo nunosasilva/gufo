@@ -1896,13 +1896,13 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   // The trunk's K/V rows take `KvDtype`; the MTP block's below stay f16. A
   // quantized row is whole 32-value blocks, which Model::Load also checks --
   // here, where the row bytes are computed, is where it has to hold.
-  if (options_.kv_dtype == KvDtype::kQ8_0 &&
-      (!KvQ8able(heads.AttentionKvDim()) ||
-       !KvQ8Geometry(c.head_dim, c.rotary_dim)))
+  if (options_.kv_dtype != KvDtype::kF16 &&
+      (!KvQuantizable(heads.AttentionKvDim()) ||
+       !KvQuantGeometry(c.head_dim, c.rotary_dim)))
     throw std::invalid_argument(
-        "qwen4exp: Q8_0 K/V rows need whole 32-value blocks per KV head "
-        "(head_dim a multiple of 32 and at most 256) and a rotary width of at "
-        "least 64");
+        "qwen4exp: quantized K/V rows (q8_0 or q6_0) need whole 32-value "
+        "blocks per KV head (head_dim a multiple of 32 and at most 256) and a "
+        "rotary width of at least 64");
   const std::size_t kv_row =
       KvRowBytes(heads.AttentionKvDim(), options_.kv_dtype);
   const std::size_t index_bytes =

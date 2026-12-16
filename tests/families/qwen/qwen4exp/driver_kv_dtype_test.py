@@ -13,7 +13,7 @@ import tempfile
 
 binary = sys.argv[1]
 OPTION_ERROR = (
-    "Qwen4-35B-A3B: --kv-dtype: unknown --kv-dtype 'q4_0': expected f16 or q8_0"
+    "Qwen4-35B-A3B: --kv-dtype: unknown --kv-dtype 'q4_0': expected f16, q8_0 or q6_0"
 )
 LOAD_FAILED = "Qwen4-35B-A3B load failed:"
 
@@ -73,12 +73,15 @@ with tempfile.TemporaryDirectory() as temporary:
         if LOAD_FAILED in combined:
             raise AssertionError(f"{command} reached model load for an unknown --kv-dtype:\n{combined}")
 
-        reached = run(command, model, "q8_0")
-        combined = reached.stdout + reached.stderr
-        if reached.returncode != 1 or LOAD_FAILED not in combined:
-            raise AssertionError(
-                f"{command} did not reach model load with --kv-dtype q8_0:\n{combined}"
-            )
-        if OPTION_ERROR in combined:
-            raise AssertionError(f"{command} refused a valid --kv-dtype:\n{combined}")
+        for valid in ("q8_0", "q6_0"):
+            reached = run(command, model, valid)
+            combined = reached.stdout + reached.stderr
+            if reached.returncode != 1 or LOAD_FAILED not in combined:
+                raise AssertionError(
+                    f"{command} did not reach model load with --kv-dtype {valid}:\n{combined}"
+                )
+            if OPTION_ERROR in combined:
+                raise AssertionError(
+                    f"{command} refused a valid --kv-dtype {valid}:\n{combined}"
+                )
     print("prompt/chat resolve --kv-dtype before model load")

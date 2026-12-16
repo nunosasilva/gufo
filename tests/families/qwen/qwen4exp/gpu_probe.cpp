@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else if (arg == "--kv-dtype") {
-      // Storage of the trunk's K/V rows (kv_layout.hpp): f16 or q8_0.
+      // Storage of the trunk's K/V rows (kv_layout.hpp): f16, q8_0 or q6_0.
       try {
         kv_dtype = q::ParseKvDtype(next());
       } catch (const std::exception& e) {

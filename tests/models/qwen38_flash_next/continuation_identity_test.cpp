@@ -54,13 +54,18 @@ void KvStorageCases() {
   // session keeps the identity it carried before quantized rows existed.
   Golden("kv-dtype-f16", f16);
   Golden("kv-dtype-q8_0", id(KvDtype::kQ8_0));
+  Golden("kv-dtype-q6_0", id(KvDtype::kQ6_0));
   Require(Text(id(KvDtype::kQ8_0)).find("adapters=none\nkv_dtype=q8_0\n") !=
               std::string::npos,
           "a Q8_0 identity does not name its storage");
+  Require(Text(id(KvDtype::kQ6_0)).find("adapters=none\nkv_dtype=q6_0\n") !=
+              std::string::npos,
+          "a Q6_0 identity does not name its storage");
   Require(Text(f16).find("kv_dtype=") == std::string::npos,
           "an f16 identity gained a storage line");
-  Require(f16 != id(KvDtype::kQ8_0),
-          "the two K/V storages share a disk-cache identity");
+  Require(f16 != id(KvDtype::kQ8_0) && f16 != id(KvDtype::kQ6_0) &&
+              id(KvDtype::kQ8_0) != id(KvDtype::kQ6_0),
+          "the K/V storages share a disk-cache identity");
 }
 
 void Validation() {
