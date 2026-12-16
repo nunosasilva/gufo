@@ -76,8 +76,14 @@
 // byte of a cache row at a time and requires the quantized reader's output to
 // change: a reader that ignores any of those fields cannot pass.
 //
+// The row-format phase sends crafted 32-value blocks through the production
+// writers (`AttnPrefill` and `KvPrep`) and checks the stored rows against the
+// host encoder: mixed NaN + finite, all-NaN, Inf, scale saturation, subnormal
+// and underflowing scales, and write -> read -> write fixed point.
+//
 // Not covered: `swa = 1` (the sliding window's ring over WIN keys) — every
-// launch here is a global visit, as are the engine's prefill writes — and the
+// launch here is a global visit (the engine's AttnPrefill also serves window
+// visits, covered end-to-end by the 2,048-position kv_dtype_test) — and the
 // deep-prefill flash variants `attn_prefill_db<8, 32, REV>` / `<8, 32, false>`,
 // which AttnPrefill only selects from nq >= 512 queries, plus p0 >= 1,024 keys
 // for `<8, 32, false>` and p0 >= 12,288 for the reverse-depth one. Both are
@@ -92,6 +98,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -175,15 +182,21 @@ Q8Row EncodeQ8Row(const float* values) {
     float amax = 0.0f;
     for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
       amax = std::fmax(amax, std::fabs(values[b * i2::kKvQ8Block + i]));
-    const __half scale = __float2half(amax / 127.0f);
+    __half scale = __float2half(0.0f);
+    if (amax > 0.0f && std::isfinite(amax))
+      scale = __float2half(std::fmin(65504.0f, amax * (1.0f / 127.0f)));
     scales[b] = scale;
     const float d = __half2float(scale);
     for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
       const std::size_t at = b * i2::kKvQ8Block + i;
       int q = 0;
-      if (d > 0.0f)
-        q = static_cast<int>(std::round(values[at] / d));
-      q = std::max(-127, std::min(127, q));
+      if (d > 0.0f) {
+        const float r = values[at] / d;
+        if (std::isfinite(r)) {
+          const float clamped = std::fmin(127.0f, std::fmax(-127.0f, r));
+          q = static_cast<int>(std::round(clamped));
+        }
+      }
       row.bytes[i2::kKvQ8QuantOffset + at] =
           static_cast<std::uint8_t>(static_cast<std::int8_t>(q));
       // The readers dequantize with one f16 rounding of q * d.
@@ -215,7 +228,9 @@ Q6Row EncodeQ6Row(const float* values) {
     __half scale = __float2half(0.0f);
     if (amax > 0.0f && std::isfinite(amax)) {
       const float scaled = std::fmin(amax / 31.0f, i2::kKvQ6MaxScale);
-      scale = __float2half_rn(scaled);
+      const __half rounded = __float2half_rn(scaled);
+      if (__half2float(rounded) > 0.0f)
+        scale = rounded;
     }
     scales[b] = scale;
     const float d = __half2float(scale);
@@ -223,9 +238,13 @@ Q6Row EncodeQ6Row(const float* values) {
       const std::size_t at = b * i2::kKvQ8Block + i;
       int code = 0;
       if (d > 0.0f) {
-        const float q = std::round(values[at] / d);
-        const int qi = static_cast<int>(std::fmin(std::fmax(q, -31.0f), 31.0f));
-        code = qi < 0 ? qi + 64 : qi;
+        const float r = values[at] / d;
+        if (std::isfinite(r)) {
+          const float q = std::round(r);
+          const int qi =
+              static_cast<int>(std::fmin(std::fmax(q, -31.0f), 31.0f));
+          code = qi < 0 ? qi + 64 : qi;
+        }
       }
       const std::size_t nib = i2::kKvQ6NibbleOffset + (at >> 1);
       if ((at & 1) == 0)
@@ -711,7 +730,10 @@ int WriterQuant(float x, float d, i2::KvDtype st) {
   const float hi = st == i2::KvDtype::kQ8_0 ? 127.0f : 31.0f;
   if (!(d > 0.0f))
     return 0;
-  return static_cast<int>(std::round(std::min(hi, std::max(lo, x / d))));
+  const float r = x / d;
+  if (!std::isfinite(r))
+    return 0;
+  return static_cast<int>(std::round(std::min(hi, std::max(lo, r))));
 }
 
 // Half the f16 ulp of `r`, which is the exact f32 value of an f16: the bound on
@@ -1774,6 +1796,507 @@ bool WriterPhase(i2::KvDtype st, bool verbose) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Row-format phase: non-finite blocks, scale saturation, subnormal and
+// underflowing scales, and requantise fixed point.
+//
+// The reader and writer phases use finite, moderate values, so the block
+// edge rules rest on code inspection alone. This phase sends crafted K blocks
+// through both production writers -- `k_kv_write` (AttnPrefill) and
+// `kvprep_block` (KvPrep) -- with qk_thr = infinity so the K normalisation
+// factor kf is exactly 1 (fminf(1, inf / ... or inf / NaN) = 1), and in KvPrep
+// a static tap 3 of 1e-30 whose product with finite x rounds out of x + ky
+// (x + x * 1e-30 == x for these magnitudes) while 1e-30 * Inf stays Inf and
+// 1e-30 * NaN stays NaN. The V inputs are zero. The stored K rows must match
+// the host encoder written from kv_layout.hpp's prose (EncodeQ8Row /
+// EncodeQ6Row, including the non-finite and scale rules), and the block
+// expectations are checked explicitly. Decoding a row with DecodeValue and
+// writing it again reproduces the row bit for bit on every crafted row; the
+// readers' one-f16-rounding decode does the same on the dedicated
+// power-of-two-scale row.
+
+enum : std::size_t {
+  kCraftNonFinite = 0,  // row 0: non-finite blocks
+  kCraftExtremes = 1,   // row 1: saturation, zero and tiny scales
+  kCraftFinite = 2,     // row 2: finite code coverage / fixed point
+  kCraftRows = 3,
+  kCraftMixedNan = 0,
+  kCraftAllNan = 1,
+  kCraftMixedInf = 2,
+  kCraftAllInf = 3,
+  kCraftNanInf = 4,
+  kCraftSaturate = 0,
+  kCraftBoundary = 1,
+  kCraftHuge = 2,
+  kCraftZero = 3,
+  kCraftUnderflow = 4,
+  kCraftSubnormal = 5,
+  kCraftNanLane = 5,  // value index inside block kCraftMixedNan
+};
+
+std::vector<std::vector<float>> CraftedKRows(i2::KvDtype st) {
+  std::vector<std::vector<float>> rows(kCraftRows,
+                                       std::vector<float>(kRow, 0.0f));
+  auto set_block = [&](std::size_t r, std::size_t b,
+                       const std::vector<float>& v) {
+    for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
+      rows[r][b * i2::kKvQ8Block + i] = v[i];
+  };
+  // A finite pattern for every block not overridden below, so each row is a
+  // complete row and not just edge blocks.
+  for (std::size_t r = 0; r < kCraftRows; ++r)
+    for (std::size_t i = 0; i < kRow; ++i)
+      rows[r][i] = 0.6f * std::sin(static_cast<float>(i + 31 * r) * 0.047f) +
+                   0.05f * std::cos(static_cast<float>(i) * 0.19f);
+  std::vector<float> v(i2::kKvQ8Block);
+  // Row 0: non-finite blocks. A block mixing NaN with finite values has a
+  // finite amax, so the NaN lane stores 0 while the finite lanes quantize
+  // normally; a block whose amax itself is not finite stores scale 0 and zero
+  // codes.
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = 0.25f * static_cast<float>(static_cast<int>(i % 9) - 4);
+  v[0] = 4.0f;
+  v[kCraftNanLane] = std::numeric_limits<float>::quiet_NaN();
+  set_block(kCraftNonFinite, kCraftMixedNan, v);
+  std::fill(v.begin(), v.end(), std::numeric_limits<float>::quiet_NaN());
+  set_block(kCraftNonFinite, kCraftAllNan, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = 0.5f * static_cast<float>(static_cast<int>(i % 5) - 2);
+  v[2] = std::numeric_limits<float>::infinity();
+  v[7] = -std::numeric_limits<float>::infinity();
+  set_block(kCraftNonFinite, kCraftMixedInf, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = (i & 1) ? -std::numeric_limits<float>::infinity()
+                   : std::numeric_limits<float>::infinity();
+  set_block(kCraftNonFinite, kCraftAllInf, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = 0.5f * static_cast<float>(static_cast<int>(i % 3) - 1);
+  v[1] = std::numeric_limits<float>::quiet_NaN();
+  v[2] = std::numeric_limits<float>::infinity();
+  set_block(kCraftNonFinite, kCraftNanInf, v);
+  // Row 1: extremes and small scales.
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = (i & 1) ? -1e8f : 1e8f;
+  v[5] = 2e8f;
+  v[6] = -0.0f;
+  set_block(kCraftExtremes, kCraftSaturate, v);
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    const float mag = 65472.0f - static_cast<float>(i) * 2000.0f;
+    v[i] = (i & 1) ? -mag : mag;
+  }
+  v[0] = 65472.0f;
+  v[1] = -65472.0f;
+  set_block(kCraftExtremes, kCraftBoundary, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = (i & 1) ? -1e30f : 1e30f;
+  v[2] = 1e20f;
+  v[3] = -1e20f;
+  set_block(kCraftExtremes, kCraftHuge, v);
+  std::fill(v.begin(), v.end(), 0.0f);
+  set_block(kCraftExtremes, kCraftZero, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = ((i & 1) ? -1.0f : 1.0f) * (1e-7f * static_cast<float>(1 + i % 3));
+  v[0] = 3e-7f;
+  set_block(kCraftExtremes, kCraftUnderflow, v);
+  for (std::size_t i = 0; i < v.size(); ++i)
+    v[i] = ((i & 1) ? -1.0f : 1.0f) *
+           (1e-5f * static_cast<float>(1 + i % 4) / 4.0f);
+  v[0] = 1e-5f;
+  v[1] = -1e-5f;
+  set_block(kCraftExtremes, kCraftSubnormal, v);
+  // Row 2: finite blocks covering every code over power-of-two scales, so
+  // q * d is exact in f16 and the reader-rounded requantise is a fixed point.
+  const int code_max = st == i2::KvDtype::kQ8_0 ? 127 : 31;
+  const int exp_base = st == i2::KvDtype::kQ8_0 ? -8 : -5;
+  for (std::size_t b = 0; b < i2::kKvQ8Blocks; ++b) {
+    const float scale = std::ldexp(1.0f, exp_base + static_cast<int>(b % 8));
+    for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
+      int code =
+          (static_cast<int>(i * 13 + b * 5) % (2 * code_max + 1)) - code_max;
+      if (i == 0)
+        code = code_max;
+      else if (i == 1)
+        code = -code_max;
+      rows[kCraftFinite][b * i2::kKvQ8Block + i] =
+          static_cast<float>(code) * scale;
+    }
+  }
+  return rows;
+}
+
+struct FormatRows {
+  std::vector<std::uint8_t> k, v;
+};
+
+FormatRows RunFormatPrefill(const std::vector<std::vector<float>>& rows,
+                            i2::KvDtype st, long* launches) {
+  const int n = static_cast<int>(rows.size());
+  const std::size_t row_bytes = i2::KvRowBytes(st);
+  std::vector<float> k(static_cast<std::size_t>(n) * kRow);
+  for (int r = 0; r < n; ++r)
+    std::memcpy(k.data() + static_cast<std::size_t>(r) * kRow,
+                rows[static_cast<std::size_t>(r)].data(), kRow * sizeof(float));
+  const std::vector<float> v(k.size(), 0.0f);
+  Dev<std::uint8_t> kc(static_cast<std::size_t>(n) * row_bytes);
+  Dev<std::uint8_t> vc(static_cast<std::size_t>(n) * row_bytes);
+  kc.Put(std::vector<std::uint8_t>(kc.n, 0));
+  vc.Put(std::vector<std::uint8_t>(vc.n, 0));
+  const Dev<float> kd(k), vd(v);
+  const std::size_t nq = static_cast<std::size_t>(n);
+  Dev<float> q(nq * kNh * kHd), r(nq * kNh * 16), qscale(kNh * kHd),
+      rclip(kNh * 16), rn(nq * kNh * 16), sink(nq * kNh), out(nq * kNh * kHd);
+  Dev<__half> qn(nq * kNh * kHd), bt(std::size_t{kWin} * 16);
+  {
+    std::vector<float> qv(q.n), rv(r.n), qs(qscale.n), rc(rclip.n, 1.0f),
+        rnv(rn.n, 0.0f), sv(sink.n), ov(out.n, 0.0f);
+    for (std::size_t i = 0; i < qv.size(); ++i)
+      qv[i] = 0.3f * std::sin(static_cast<float>(i) * 0.073f);
+    for (std::size_t i = 0; i < rv.size(); ++i)
+      rv[i] = 0.2f * std::cos(static_cast<float>(i) * 0.11f);
+    for (std::size_t i = 0; i < qs.size(); ++i)
+      qs[i] = 0.9f + 0.1f * std::cos(static_cast<float>(i) * 0.017f);
+    for (std::size_t i = 0; i < sv.size(); ++i)
+      sv[i] = -0.5f + 0.01f * static_cast<float>(i % 7);
+    q.Put(qv);
+    r.Put(rv);
+    qscale.Put(qs);
+    rclip.Put(rc);
+    rn.Put(rnv);
+    sink.Put(sv);
+    out.Put(ov);
+    qn.Put(std::vector<__half>(qn.n, __float2half(0.0f)));
+    std::vector<__half> btv(bt.n);
+    for (std::size_t i = 0; i < btv.size(); ++i)
+      btv[i] = __float2half(0.02f * std::sin(static_cast<float>(i) * 0.05f));
+    bt.Put(btv);
+  }
+  i2::fast::PrefillAttn a{};
+  a.n = n;
+  a.pos0 = 0;
+  a.cap = n;
+  a.swa = 0;
+  a.k = kd.p;
+  a.v = vd.p;
+  a.q = q.p;
+  a.r = r.p;
+  a.qscale = qscale.p;
+  a.rclip = rclip.p;
+  a.kc = kc.p;
+  a.vc = vc.p;
+  a.kv_dtype = static_cast<int>(st);
+  a.qn = qn.p;
+  a.rn = rn.p;
+  a.bt = bt.p;
+  a.sink = sink.p;
+  a.gate = nullptr;
+  a.out = out.p;
+  a.out16 = nullptr;
+  a.qk_thr = std::numeric_limits<float>::infinity();
+  a.r_thr = 30.0f;
+  a.eps = 1e-5f;
+  a.tau_floor = 32.0f;
+  a.tau_alpha = 0.02f;
+  hipStream_t s = nullptr;
+  i2::fast::AttnPrefill(s, a);
+  Chk("attn_prefill row format");
+  Sync();
+  *launches += 1;
+  FormatRows res;
+  res.k = kc.Get(kc.n);
+  res.v = vc.Get(vc.n);
+  return res;
+}
+
+FormatRows RunFormatKvPrep(const std::vector<std::vector<float>>& rows,
+                           i2::KvDtype st, long* launches) {
+  const int n = static_cast<int>(rows.size());
+  const std::size_t row_bytes = i2::KvRowBytes(st);
+  std::vector<float> k(static_cast<std::size_t>(n) * kRow);
+  for (int r = 0; r < n; ++r)
+    std::memcpy(k.data() + static_cast<std::size_t>(r) * kRow,
+                rows[static_cast<std::size_t>(r)].data(), kRow * sizeof(float));
+  const std::vector<float> v(k.size(), 0.0f);
+  Dev<std::uint8_t> kc(static_cast<std::size_t>(n) * row_bytes);
+  Dev<std::uint8_t> vc(static_cast<std::size_t>(n) * row_bytes);
+  kc.Put(std::vector<std::uint8_t>(kc.n, 0));
+  vc.Put(std::vector<std::uint8_t>(vc.n, 0));
+  const Dev<float> kd(k), vd(v);
+  std::vector<float> wk(std::size_t{kRow} * 4, 0.0f);
+  for (std::size_t c = 0; c < kRow; ++c)
+    wk[c * 4 + 3] = 1e-30f;
+  const Dev<float> wkd(wk);
+  const Dev<float> wvd(std::vector<float>(std::size_t{kRow} * 4, 0.0f));
+  const Dev<float> conv(std::vector<float>(
+      std::size_t{kRow} * 6 * static_cast<std::size_t>(n), 0.0f));
+  std::vector<i2::fast::SlotEntry> slots(
+      static_cast<std::size_t>(n) * 48,
+      i2::fast::SlotEntry{nullptr, nullptr, nullptr, 0, 0});
+  for (int t = 0; t < n; ++t) {
+    i2::fast::SlotEntry& e = slots[static_cast<std::size_t>(t) * 48];
+    e.k = kc.p;
+    e.v = vc.p;
+    e.conv = conv.p + static_cast<std::size_t>(t) * kRow * 6;
+    e.cap = n;
+  }
+  const Dev<i2::fast::SlotEntry> slotd(slots);
+  std::vector<int> pos(static_cast<std::size_t>(n));
+  for (int t = 0; t < n; ++t)
+    pos[static_cast<std::size_t>(t)] = t;
+  const Dev<int> posd(pos);
+  i2::fast::KvPrepArgs a{};
+  a.k = kd.p;
+  a.v = vd.p;
+  a.dk = nullptr;
+  a.dv = nullptr;
+  a.wk = wkd.p;
+  a.wv = wvd.p;
+  a.slot = slotd.p;
+  a.conv_off_k = 0;
+  a.conv_off_v = static_cast<int>(kRow);
+  a.pos = posd.p;
+  a.scale = 1.0f;
+  a.qk_thr = std::numeric_limits<float>::infinity();
+  a.eps = 1e-5f;
+  a.ld = static_cast<int>(kRow);
+  a.ldd = 32;
+  a.cap = nullptr;
+  a.ri = nullptr;
+  a.kv_dtype = static_cast<int>(st);
+  hipStream_t s = nullptr;
+  i2::fast::KvPrep(s, a, n);
+  Chk("kvprep row format");
+  Sync();
+  *launches += 1;
+  FormatRows res;
+  res.k = kc.Get(kc.n);
+  res.v = vc.Get(vc.n);
+  return res;
+}
+
+std::vector<std::uint8_t> HostEncodedRow(i2::KvDtype st, const float* values) {
+  if (st == i2::KvDtype::kQ8_0)
+    return EncodeQ8Row(values).bytes;
+  if (st == i2::KvDtype::kQ6_0)
+    return EncodeQ6Row(values).bytes;
+  throw std::runtime_error("no host encoder for this storage");
+}
+
+bool RowFormatPhase(i2::KvDtype st, bool verbose, long* launches) {
+  const std::vector<std::vector<float>> rows = CraftedKRows(st);
+  const std::size_t n = rows.size();
+  const std::size_t row_bytes = i2::KvRowBytes(st);
+  const int code_max = st == i2::KvDtype::kQ8_0 ? 127 : 31;
+  const float max_scale =
+      st == i2::KvDtype::kQ8_0 ? 65504.0f : i2::kKvQ6MaxScale;
+  const FormatRows prefill = RunFormatPrefill(rows, st, launches);
+  const FormatRows kvprep = RunFormatKvPrep(rows, st, launches);
+  bool ok = true;
+  auto row_ptr = [&](const std::vector<std::uint8_t>& bytes, std::size_t r) {
+    return bytes.data() + r * row_bytes;
+  };
+  // Every K row of both writers must equal the host encoder, and the zero V
+  // inputs must leave zero rows.
+  for (int writer = 0; writer < 2; ++writer) {
+    const char* wname = writer == 0 ? "attn_prefill" : "kvprep";
+    const FormatRows& out = writer == 0 ? prefill : kvprep;
+    for (std::size_t r = 0; r < n; ++r) {
+      const std::vector<std::uint8_t> want = HostEncodedRow(st, rows[r].data());
+      const std::uint8_t* got = row_ptr(out.k, r);
+      if (std::memcmp(got, want.data(), row_bytes) != 0) {
+        std::size_t at = 0;
+        while (at < row_bytes && got[at] == want[at])
+          ++at;
+        std::printf(
+            "FAIL row-format %s %s row %zu: K row differs from the host "
+            "encoder at byte %zu (got 0x%02x, want 0x%02x)\n",
+            Name(st).c_str(), wname, r, at, at < row_bytes ? got[at] : 0,
+            at < row_bytes ? want[at] : 0);
+        ok = false;
+      }
+      const std::uint8_t* vrow = row_ptr(out.v, r);
+      for (std::size_t i = 0; i < row_bytes; ++i) {
+        if (vrow[i] != 0) {
+          std::printf(
+              "FAIL row-format %s %s row %zu: zero V input stored a non-zero "
+              "byte %zu\n",
+              Name(st).c_str(), wname, r, i);
+          ok = false;
+          break;
+        }
+      }
+    }
+  }
+  auto scale_bits = [&](const std::uint8_t* row, std::size_t block) {
+    std::uint16_t bits = 0;
+    std::memcpy(&bits, row + 2 * block, 2);
+    return bits;
+  };
+  auto scale_value = [&](const std::uint8_t* row, std::size_t block) {
+    std::uint16_t bits = scale_bits(row, block);
+    __half h;
+    std::memcpy(&h, &bits, 2);
+    return __half2float(h);
+  };
+  auto check_zero_block = [&](const char* what, const std::uint8_t* row,
+                              std::size_t block) {
+    if (scale_bits(row, block) != 0) {
+      std::printf("FAIL row-format %s %s: scale is not +0 (bits 0x%04x)\n",
+                  Name(st).c_str(), what, scale_bits(row, block));
+      ok = false;
+    }
+    for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
+      if (StoredQuant(row, st, block * i2::kKvQ8Block + i) != 0) {
+        std::printf("FAIL row-format %s %s: zero block has a non-zero code\n",
+                    Name(st).c_str(), what);
+        ok = false;
+        break;
+      }
+  };
+  for (int writer = 0; writer < 2; ++writer) {
+    const char* wname = writer == 0 ? "attn_prefill" : "kvprep";
+    const std::uint8_t* row0 =
+        row_ptr(writer == 0 ? prefill.k : kvprep.k, kCraftNonFinite);
+    const std::uint8_t* row1 =
+        row_ptr(writer == 0 ? prefill.k : kvprep.k, kCraftExtremes);
+    // Mixed NaN + finite: finite scale, NaN lane stored as 0, max lane peaks.
+    const std::size_t mixed = kCraftMixedNan * i2::kKvQ8Block;
+    if (scale_value(row0, kCraftMixedNan) <= 0.0f ||
+        StoredQuant(row0, st, mixed + kCraftNanLane) != 0 ||
+        std::abs(StoredQuant(row0, st, mixed)) != code_max) {
+      std::printf(
+          "FAIL row-format %s %s: mixed NaN block scale %g, NaN lane code "
+          "%d, max lane code %d\n",
+          Name(st).c_str(), wname,
+          static_cast<double>(scale_value(row0, kCraftMixedNan)),
+          StoredQuant(row0, st, mixed + kCraftNanLane),
+          StoredQuant(row0, st, mixed));
+      ok = false;
+    }
+    check_zero_block("all-NaN block", row0, kCraftAllNan);
+    check_zero_block("mixed Inf block", row0, kCraftMixedInf);
+    check_zero_block("all-Inf block", row0, kCraftAllInf);
+    check_zero_block("NaN+Inf block", row0, kCraftNanInf);
+    // Saturation: the scale clamps to the storage maximum with the range-top
+    // codes. For Q6_0 31 * 2112 = 65,472 stays inside f16, so every decoded
+    // value is finite; Q8_0's 127 * 65,504 predates this change and overflows
+    // on read.
+    for (const std::size_t block :
+         {kCraftSaturate, kCraftBoundary, kCraftHuge}) {
+      // 65,472 / 31 is exactly Q6_0's clamped scale; Q8_0's clamp needs
+      // |x| > 127 * 65,504, so its boundary block keeps the unclamped scale.
+      if ((block != kCraftBoundary || st == i2::KvDtype::kQ6_0) &&
+          scale_value(row1, block) != max_scale) {
+        std::printf(
+            "FAIL row-format %s %s: block %zu scale %g, expected the "
+            "clamped %g\n",
+            Name(st).c_str(), wname, block,
+            static_cast<double>(scale_value(row1, block)),
+            static_cast<double>(max_scale));
+        ok = false;
+      }
+      int lo = 0, hi = 0;
+      for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
+        const std::size_t at = block * i2::kKvQ8Block + i;
+        const int code = StoredQuant(row1, st, at);
+        lo = std::min(lo, code);
+        hi = std::max(hi, code);
+        if (st == i2::KvDtype::kQ6_0) {
+          const float dec = DecodeValue(row1, st, at);
+          if (!std::isfinite(dec) || std::fabs(dec) > 65504.0f) {
+            std::printf(
+                "FAIL row-format q6_0 %s: saturated block %zu decodes to "
+                "non-finite or overflowing %g\n",
+                wname, block, static_cast<double>(dec));
+            ok = false;
+          }
+        }
+      }
+      if (lo != -code_max || hi != code_max) {
+        std::printf(
+            "FAIL row-format %s %s: saturated block %zu codes span %d..%d, "
+            "not +-%d\n",
+            Name(st).c_str(), wname, block, lo, hi, code_max);
+        ok = false;
+      }
+    }
+    check_zero_block("zero block", row1, kCraftZero);
+    check_zero_block("underflow block", row1, kCraftUnderflow);
+    const std::uint16_t sub_bits = scale_bits(row1, kCraftSubnormal);
+    if (sub_bits == 0 || ((sub_bits >> 10) & 0x1FU) != 0) {
+      std::printf(
+          "FAIL row-format %s %s: subnormal block scale bits 0x%04x are not "
+          "a non-zero subnormal\n",
+          Name(st).c_str(), wname, sub_bits);
+      ok = false;
+    }
+  }
+  // Requantise fixed point: write -> read -> write must give the same row
+  // bytes. First the exact q * d decode on every crafted row (including the
+  // edge blocks), then the readers' one-f16-rounding decode on the dedicated
+  // power-of-two-scale row; a general block's rounded amax can sit one f16
+  // ulp away from q * d and shift its scale by one ulp.
+  std::vector<std::vector<float>> decoded;
+  for (std::size_t r = 0; r < n; ++r) {
+    const std::uint8_t* row = row_ptr(prefill.k, r);
+    std::vector<float> values(kRow);
+    for (std::size_t i = 0; i < kRow; ++i) {
+      values[i] = DecodeValue(row, st, i);
+      if (!std::isfinite(values[i])) {
+        std::printf(
+            "FAIL row-format %s: row %zu value %zu decoded to non-finite %g\n",
+            Name(st).c_str(), r, i, static_cast<double>(values[i]));
+        return false;
+      }
+    }
+    decoded.push_back(std::move(values));
+  }
+  const FormatRows exact_again = RunFormatPrefill(decoded, st, launches);
+  for (std::size_t r = 0; r < n; ++r) {
+    const std::uint8_t* before = row_ptr(prefill.k, r);
+    const std::uint8_t* after = row_ptr(exact_again.k, r);
+    if (std::memcmp(before, after, row_bytes) != 0) {
+      std::size_t at = 0;
+      while (at < row_bytes && before[at] == after[at])
+        ++at;
+      std::printf(
+          "FAIL row-format %s: row %zu is not a requantise fixed point "
+          "(byte %zu: 0x%02x -> 0x%02x)\n",
+          Name(st).c_str(), r, at, before[at], after[at]);
+      ok = false;
+    }
+  }
+  {
+    const std::uint8_t* row = row_ptr(prefill.k, kCraftFinite);
+    std::vector<float> values(kRow);
+    for (std::size_t i = 0; i < kRow; ++i)
+      values[i] = __half2float(__float2half(DecodeValue(row, st, i)));
+    const FormatRows rounded_again = RunFormatPrefill({values}, st, launches);
+    const std::uint8_t* after = row_ptr(rounded_again.k, 0);
+    if (std::memcmp(row, after, row_bytes) != 0) {
+      std::size_t at = 0;
+      while (at < row_bytes && row[at] == after[at])
+        ++at;
+      std::printf(
+          "FAIL row-format %s: f16-rounded row %zu is not a requantise fixed "
+          "point (byte %zu: 0x%02x -> 0x%02x)\n",
+          Name(st).c_str(), kCraftFinite, at, row[at], after[at]);
+      ok = false;
+    }
+  }
+  if (verbose)
+    std::printf(
+        "%s row-format %s: non-finite blocks, scale clamp %.0f, "
+        "subnormal/underflow, fixed point %zu rows + f16-rounded\n",
+        ok ? "ok  " : "FAIL", Name(st).c_str(), static_cast<double>(max_scale),
+        n);
+  if (ok)
+    std::printf(
+        "PASS row-format %s: %zu crafted rows x 2 writers byte-exact, "
+        "fixed point %zu rows + f16-rounded\n",
+        Name(st).c_str(), n, n);
+  return ok;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1823,6 +2346,20 @@ bool ParseChecks() {
     threw = true;
   }
   expect(threw, "KvLayoutVersion refuses an unknown dtype");
+  threw = false;
+  try {
+    (void)i2::KvRowBytes(static_cast<i2::KvDtype>(7));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  expect(threw, "KvRowBytes refuses an unknown dtype");
+  threw = false;
+  try {
+    (void)i2::KvDtypeName(static_cast<i2::KvDtype>(7));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  expect(threw, "KvDtypeName refuses an unknown dtype");
   if (!ok)
     return false;
   std::printf("ok   parse/format: q6_0 832 B, versions 1/2/3, refusals\n");
@@ -1941,7 +2478,7 @@ bool MutationPhase(i2::KvDtype st, bool verbose) {
   if (!ok)
     return false;
   if (verbose)
-    std::printf("ok   mutation %s: every field byte changed the read\n",
+    std::printf("ok   mutation %s: one byte per field changed the read\n",
                 Name(st).c_str());
   return true;
 }
@@ -2008,6 +2545,9 @@ int main(int argc, char** argv) {
       if (!MutationPhase(st, verbose))
         return 1;
       if (!WriterPhase(st, verbose))
+        return 1;
+      long row_format_launches = 0;
+      if (!RowFormatPhase(st, verbose, &row_format_launches))
         return 1;
     }
     std::printf("PASS: %zu storage%s, every phase\n", storages.size(),

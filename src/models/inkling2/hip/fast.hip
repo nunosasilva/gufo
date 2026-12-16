@@ -1710,8 +1710,8 @@ __device__ __forceinline__ const uint8_t* q6_row(const void* base, int row) {
 // non-finite or underflowing block), and one value's 6-bit code of it. A block
 // whose amax is not a finite positive number stores scale 0 and zero codes: it
 // dequantizes to 0 instead of turning into NaN. A block mixing NaN with finite
-// values keeps the finite scale and the NaN lane saturates to the clamp, as
-// Q8_0 does.
+// values keeps the finite scale and stores 0 for the non-finite lane, as this
+// model's Q8_0 writer does.
 __device__ __forceinline__ float q6_scale(float amax) {
   if (!(amax > 0.0f) || !isfinite(amax))
     return 0.0f;
@@ -1722,9 +1722,13 @@ __device__ __forceinline__ float q6_scale(float amax) {
   return d > 0.0f ? d : 0.0f;
 }
 __device__ __forceinline__ uint32_t q6_quant(float x, float d) {
-  if (!(d > 0.0f))
+  if (!(d > 0.0f) || __builtin_isinf(d))  // an all-zero or non-finite block
     return 0u;
-  const float q = roundf(x / d);
+  const float r = x / d;
+  if (__builtin_isnan(r) || __builtin_isinf(r))  // a non-finite value
+    return 0u;
+  // Clamp before the cast: the conversion of an out-of-range float is UB.
+  const float q = roundf(r);
   const int qi = static_cast<int>(fminf(fmaxf(q, -31.0f), 31.0f));
   return static_cast<uint32_t>(qi < 0 ? qi + 64 : qi);
 }
