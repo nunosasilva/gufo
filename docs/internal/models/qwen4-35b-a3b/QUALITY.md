@@ -371,3 +371,41 @@ qwen4exp/kv_storage_test.cpp` decodes the Q8_0 rows on the host from
 **bit for bit** (24 and 16 query heads, dense and block-sparse, dense and
 masked), checks every non-zero block against full scale and half a step of its
 scale, and checks that a decode-requantize is a fixed point.
+
+## Q6_0 K/V cache
+
+`--kv-dtype q6_0` is a fidelity-first prototype that stores the ten
+full-attention layers' persistent K/V rows as Q6_0: 32-value blocks, one fp16
+scale per block with `d = amax / 31`, 6-bit signed two's-complement codes
+clamped to ±31, and the row layout `[16 fp16 scales][256 B low nibbles][128 B
+high 2-bit]` = 416 B against 1,024 B f16 and 544 B q8_0
+(`src/families/qwen/qwen4exp_engine/kv_layout.hpp`). No timing has been
+measured yet; a perf pass would follow if the storage is accepted.
+
+The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512` over
+the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
+`5b58d311` with ROCm 10.2 at `761204c9`. Batch 1 makes all three storages take
+the same projection route, so the table is the isolated K/V-storage
+measurement (the Q8_0 section above explains why a wide batch is not):
+
+| Measure | q8_0 vs f16 (batch 1) | q6_0 vs f16 (batch 1) |
+| --- | ---: | ---: |
+| Next-token agreement, 1,158 positions | 1,116/1,158 (96.37%) | 1,110/1,158 (95.85%) |
+| KL mean, full 248,320-token vocabulary | 9.543e-3 | 1.176e-2 |
+| KL median | 1.704e-3 | 2.263e-3 |
+| KL p95 | 3.878e-2 | 4.585e-2 |
+| KL max | 0.9499 | 0.4057 |
+| KL mean by third | 9.613e-3 / 1.200e-2 / 7.017e-3 | 1.210e-2 / 1.315e-2 / 1.003e-2 |
+| max \|Δlogit\| | 6.629 | 8.309 |
+
+Against q8_0 directly, q6_0 agrees on 1,115/1,158 next tokens (96.29%) at mean
+KL 1.124e-2. q6_0's mean KL is 1.23× q8_0's, for a row that is 40.6 % of
+f16's bytes and 76.5 % of q8_0's (the same footprint as an 8-bit/4-bit plane
+mix). A wide-batch (batch 512) probe on the same fixture reads 96.63% /
+9.859e-3 for q8_0 and 95.51% / 1.264e-2 for q6_0, but there the fused-vs-split
+projection route is a second change (as the Q8_0 section explains).
+
+The row format and guards are pinned for both quantized storages by
+`tests/families/qwen/qwen4exp/kv_storage_test.cpp`: readers agree with the host
+shadow cache bit for bit, writers and re-rotation stay within half a block
+step, and unknown storage selectors and misaligned Q6_0 rows are refused.

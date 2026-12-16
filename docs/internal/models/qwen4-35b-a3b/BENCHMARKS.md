@@ -525,6 +525,29 @@ state and private buffers are counted. Eight against five is the honest pair for
 516-token prefix is 88,207,536 B as f16 and 83,253,936 B as q8_0, the
 difference being exactly `516 × 10 × 2 × 480`.
 
+## Q6_0 K/V cache
+
+`--kv-dtype q6_0` stores the same ten full-attention layers' K/V rows in 416 B
+per 512-value row instead of 544 B as q8_0 or 1,024 B as f16 (32-value blocks,
+one fp16 scale per block; `src/families/qwen/qwen4exp_engine/kv_layout.hpp`).
+From the same row widths the engine allocates, a full 200,704-token session's
+K/V is **1.555 GiB** as q6_0 against 2.034 GiB as q8_0 and 3.828 GiB as f16,
+and at the native 1,048,576-token context it is 8.125 GiB against 10.625 GiB
+and 20.0 GiB.
+
+| Context | f16 K/V | q8_0 K/V | q6_0 K/V |
+| ---: | ---: | ---: | ---: |
+| 200,704 | 3.828 GiB | 2.034 GiB | 1.555 GiB |
+| 1,048,576 | 20.0 GiB | 10.625 GiB | 8.125 GiB |
+
+Per token the trunk's rows are 8.125 KiB as q6_0 against 10.625 KiB as q8_0
+and 20.0 KiB as f16; the indexer's pooled keys and the predictor's one
+attention block add the same 2.7 KiB as in the q8_0 paragraph, for **10.8 KiB**
+of state per token against 13.3 KiB as q8_0 and 22.7 KiB as f16. Like q8_0, a
+416 B row does not divide a 2 MiB cache page, so q6_0 captures copy instead of
+sharing pages. Timing has not been measured yet: only the fidelity gate exists
+(QUALITY.md), and a perf pass would follow if the storage is accepted.
+
 ## Prefill yield cadence (December 14, 2026; re-measured December 16, 2026)
 
 A prompt that prefills beside decoders is split by layers, with one decode round
