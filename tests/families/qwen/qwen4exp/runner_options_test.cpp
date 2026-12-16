@@ -35,6 +35,8 @@ static_assert(qfn::KvLayoutVersion(qfn::KvDtype::kF16) == 1);
 static_assert(qfn::KvQuantizable(512));
 static_assert(!qfn::KvQuantizable(0));
 static_assert(!qfn::KvQuantizable(48));
+static_assert(qfn::KvQ6Aligned(256) && qfn::KvQ6Aligned(512));
+static_assert(!qfn::KvQ6Aligned(96));
 
 // The two geometry rejections the engines rely on, each at both entry points
 // (Model::Load and DeclareSessionState): the supported geometry passes, and a
@@ -45,6 +47,7 @@ static_assert(qfn::KvQuantGeometry(256, 64));
 static_assert(!qfn::KvQuantGeometry(200, 64));  // head is not whole 32-blocks
 static_assert(!qfn::KvQuantGeometry(512, 64));  // head wider than the staging
 static_assert(!qfn::KvQuantGeometry(256, 32));  // fewer pairs than a warp
+static_assert(!qfn::KvQuantGeometry(256, 96));  // partial warp in the last wave
 static_assert(!qfn::KvQuantGeometry(256, 0));   // no rotation at all
 
 namespace {

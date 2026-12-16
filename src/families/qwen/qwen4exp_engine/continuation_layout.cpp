@@ -43,7 +43,7 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       std::size_t{c.num_kv_heads / trunk_shards} * c.head_dim;
   raw_capacity_ = std::min(context, std::max(c.indexer_top_k, ratio_ - 1));
   // A component's `layout_version` names its row format, so a payload written
-  // as f16 never pairs with a Q8_0 session (its row_bytes differ too).
+  // as f16 never pairs with a quantized session (its row_bytes differ too).
   const auto add = [&](ContinuationPart part, std::size_t row,
                        std::size_t state, std::uint32_t layer = 0,
                        std::uint32_t version = 1) {

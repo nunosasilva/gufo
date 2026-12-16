@@ -1309,22 +1309,34 @@ SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
 
 /// Whether `h` describes this executor's geometry (positions aside).
 /// The payload's storage. `kv_dtype` occupies padding that a header written
-/// before the field existed left zero, so only the pinned tags 1 (Q8_0) and
-/// 2 (Q6_0) are quantized; anything else is f16, the only other storage those
-/// payloads can hold.
-KvDtype StoredKvDtype(const SnapshotHeader& h) {
-  if (h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ8_0))
-    return KvDtype::kQ8_0;
-  if (h.kv_dtype == static_cast<std::uint32_t>(KvDtype::kQ6_0))
-    return KvDtype::kQ6_0;
-  return KvDtype::kF16;
+/// before the field existed left zero, so 0 is the legacy f16 tag, 1 is Q8_0
+/// and 2 is Q6_0. Any other value is a corrupt or newer payload and must not
+/// alias onto f16: return false and let the restore be refused.
+bool StoredKvDtype(const SnapshotHeader& h, KvDtype* dtype) {
+  switch (h.kv_dtype) {
+    case static_cast<std::uint32_t>(KvDtype::kF16):
+      *dtype = KvDtype::kF16;
+      return true;
+    case static_cast<std::uint32_t>(KvDtype::kQ8_0):
+      *dtype = KvDtype::kQ8_0;
+      return true;
+    case static_cast<std::uint32_t>(KvDtype::kQ6_0):
+      *dtype = KvDtype::kQ6_0;
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool SameGeometry(const SnapshotHeader& h, const SnapshotHeader& mine) {
-  return h.magic == mine.magic && h.num_layers == mine.num_layers &&
+  KvDtype stored{};
+  KvDtype ours{};
+  return StoredKvDtype(h, &stored) && StoredKvDtype(mine, &ours) &&
+         stored == ours && h.magic == mine.magic &&
+         h.num_layers == mine.num_layers &&
          h.full_attention_interval == mine.full_attention_interval &&
          h.conv_elems == mine.conv_elems && h.state_elems == mine.state_elems &&
-         h.kv_row == mine.kv_row && StoredKvDtype(h) == StoredKvDtype(mine) &&
+         h.kv_row == mine.kv_row &&
          h.indexer_head_dim == mine.indexer_head_dim &&
          h.compress_ratio == mine.compress_ratio && h.hc_dim == mine.hc_dim &&
          h.ple_elems == mine.ple_elems && h.has_mtp == mine.has_mtp &&
@@ -1375,7 +1387,10 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
   }
   // The trunk's rows take this payload's storage; the predictor's own rows
   // and the indexer's stay f16, so their arithmetic keeps h.kv_row * 2.
-  const std::uint64_t kv_row_bytes = KvRowBytes(h.kv_row, StoredKvDtype(h));
+  KvDtype stored{};
+  if (!StoredKvDtype(h, &stored))
+    return 0;
+  const std::uint64_t kv_row_bytes = KvRowBytes(h.kv_row, stored);
   const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);

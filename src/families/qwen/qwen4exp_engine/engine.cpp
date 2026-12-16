@@ -363,12 +363,15 @@ std::shared_ptr<Model> Model::Load(
   }
   if (options.kv_dtype != KvDtype::kF16 &&
       (!models::qwen4exp::KvQuantizable(c.AttentionKvDim()) ||
-       !models::qwen4exp::KvQuantGeometry(c.head_dim, c.rotary_dim))) {
+       !models::qwen4exp::KvQuantGeometry(c.head_dim, c.rotary_dim) ||
+       (options.kv_dtype == KvDtype::kQ6_0 &&
+        !models::qwen4exp::KvQ6Aligned(c.AttentionKvDim())))) {
     if (error_msg != nullptr)
       *error_msg =
           "quantized K/V storage (q8_0 or q6_0) needs whole 32-value blocks "
-          "per KV head (head_dim a multiple of 32 and at most 256) and a "
-          "rotary width of at least 64";
+          "per KV head (head_dim a multiple of 32 and at most 256), a rotary "
+          "width that is a positive multiple of 64, and a q6_0 row width "
+          "divisible by 64";
     return nullptr;
   }
   rocm::Executor::Options exec;

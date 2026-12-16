@@ -1296,8 +1296,8 @@ __global__ void AttentionKernel(
   const std::size_t kv_stride = static_cast<std::size_t>(kv_heads) * d;
   const std::uint32_t kv_dim = static_cast<std::uint32_t>(kv_stride);
   const std::size_t kv_row_bytes = KvRowBytes(kv_dim, kKv);
-  // f16 rows are indexed in halves, Q8_0 rows in bytes (kv_layout.hpp); the
-  // KV head's slice starts at `kvh * d` values into either.
+  // f16 rows are indexed in halves, quantized rows in bytes (kv_layout.hpp);
+  // the KV head's slice starts at `kvh * d` values into either.
   const auto* k_rows = static_cast<const std::uint8_t*>(k_cache);
   const auto* v_rows = static_cast<const std::uint8_t*>(v_cache);
   const std::uint32_t kv_off = kvh * d;
@@ -1702,6 +1702,7 @@ constexpr std::uint32_t kWmmaHeadDim = 256;
 constexpr std::uint32_t kWmmaKvHeads = 2;
 
 constexpr std::uint32_t kWmmaKvWidth = kWmmaKvHeads * kWmmaHeadDim;
+static_assert(KvQ6Aligned(kWmmaKvWidth));
 
 constexpr std::uint32_t kWmmaHeads = 2;  // query heads per block, divides GQA
 
@@ -2115,7 +2116,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   static_assert(kKRegs * 256 == kKeys * (kHeadDim / 8), "K stages evenly");
   const std::uint32_t v_key = lane % kKeys;
   const std::uint32_t v_slice = (tid / kKeys) * (kVRegs * 8);
-  // f16 rows are addressed in halves, Q8_0 rows in bytes (kv_layout.hpp).
+  // f16 rows are addressed in halves, quantized rows in bytes (kv_layout.hpp).
   const std::size_t kv_row_bytes = KvRowBytes(kWmmaKvWidth, kKv);
   const auto* v_rows = static_cast<const std::uint8_t*>(v_cache);
   const auto* k_rows = static_cast<const std::uint8_t*>(k_cache);
@@ -2545,7 +2546,9 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
   // with one warp reduction per block (kv_layout.hpp). Model::Load refuses
   // other quantized geometries; keep a direct caller from misquantizing too.
   if (kv_dtype != static_cast<int>(KvDtype::kF16) &&
-      !KvQuantGeometry(d, rotary_dim))
+      (!KvQuantGeometry(d, rotary_dim) ||
+       (kv_dtype == static_cast<int>(KvDtype::kQ6_0) &&
+        !KvQ6Aligned(kv_heads * d))))
     return false;
   return WithKvDtype(kv_dtype, [&](auto kind) {
     constexpr KvDtype kKv = decltype(kind)::value;
@@ -2597,12 +2600,12 @@ void StoreKv(const float* src, void* cache, std::uint32_t n_tokens,
     launch((StoreKvKernel<KvDtype::kF16>));
     return;
   }
-  if (kv_dtype != static_cast<int>(KvDtype::kQ8_0) &&
-      kv_dtype != static_cast<int>(KvDtype::kQ6_0))
-    throw std::invalid_argument("qwen4exp: unknown K/V storage");
-  if (!KvQuantizable(row_dim))
+  CheckKvDtype(kv_dtype);
+  if (!KvQuantizable(row_dim) ||
+      (kv_dtype == static_cast<int>(KvDtype::kQ6_0) && !KvQ6Aligned(row_dim)))
     throw std::invalid_argument(
-        "qwen4exp: a quantized K/V row must be whole blocks of 32 values");
+        "qwen4exp: a quantized K/V row must be whole blocks of 32 values, "
+        "and Q6_0 rows must be a multiple of 64 values");
   WithKvDtype(kv_dtype, [&](auto kind) {
     launch((StoreKvKernel<decltype(kind)::value>));
   });
@@ -2653,12 +2656,11 @@ void RerotateKeys(const void* source, void* destination,
   // The quantized re-encode quantizes one 32-value block per warp, so it needs
   // a full warp per block and a head it can hold. Model::Load refuses these
   // geometries; this keeps a hang out of reach if a caller gets here anyway.
+  CheckKvDtype(kv_dtype);
   if (kv_dtype != static_cast<int>(KvDtype::kF16) &&
-      kv_dtype != static_cast<int>(KvDtype::kQ8_0) &&
-      kv_dtype != static_cast<int>(KvDtype::kQ6_0))
-    throw std::invalid_argument("qwen4exp: unknown K/V storage");
-  if (kv_dtype != static_cast<int>(KvDtype::kF16) &&
-      (rotary < 2 * kKvQ8Group || head_dim > 256 || !KvQuantizable(head_dim)))
+      (!KvQuantGeometry(head_dim, rotary) ||
+       (kv_dtype == static_cast<int>(KvDtype::kQ6_0) &&
+        !KvQ6Aligned(heads * head_dim))))
     throw std::invalid_argument(
         "qwen4exp: a quantized K cache cannot be re-rotated at this geometry");
   // A quantized cache is decoded into shared memory, rotated and re-encoded
@@ -2736,8 +2738,9 @@ void Attention(const float* q, const void* k_cache, const void* v_cache,
                hipStream_t stream, std::uint32_t* lists, std::uint32_t* counts,
                std::uint32_t list_capacity, std::uint32_t dense_extent,
                int kv_dtype) {
-  if (d != 256 || kv_dtype < 0 || kv_dtype > 2) {
-    return;  // the kernel is written for the model's 256-wide heads
+  CheckKvDtype(kv_dtype);
+  if (d != 256 || kv_heads == 0 || !KvQ6Aligned(kv_heads * d)) {
+    return;  // written for 256-wide heads and 64-aligned Q6_0 rows
   }
   const std::uint32_t z = partials != nullptr ? std::max(splits, 1u) : 1u;
   if (ratio != 4 || mask == nullptr || lists == nullptr || counts == nullptr ||
@@ -2873,7 +2876,9 @@ bool PrepareAttentionBatch(const float* packed, std::uint32_t stride,
     return false;
   }
   if (kv_dtype != static_cast<int>(KvDtype::kF16) &&
-      !KvQuantGeometry(d, rotary_dim))
+      (!KvQuantGeometry(d, rotary_dim) ||
+       (kv_dtype == static_cast<int>(KvDtype::kQ6_0) &&
+        !KvQ6Aligned(kv_heads * d))))
     return false;
   if (n_rows == 0)
     return true;
@@ -2949,7 +2954,8 @@ void AttentionBatch(const float* q, const std::uint32_t* mask,
                     int kv_dtype, hipStream_t stream) {
   // The decode route of Attention: lists at ratio 4, split partials. Without
   // a mask every row takes the dense sweep, which reads no list.
-  if (d != 256 || ratio != 4 || kv_dtype < 0 || kv_dtype > 2 ||
+  CheckKvDtype(kv_dtype);
+  if (d != 256 || ratio != 4 || kv_heads == 0 || !KvQ6Aligned(kv_heads * d) ||
       (mask != nullptr &&
        (lists == nullptr || counts == nullptr || list_capacity == 0)) ||
       partials == nullptr || (heads / kv_heads) % 4 != 0 || n_rows == 0) {

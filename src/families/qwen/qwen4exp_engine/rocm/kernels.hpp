@@ -735,7 +735,8 @@ void Rope(float* x, std::uint32_t n_tokens, std::uint32_t heads,
 ///
 /// Stores f32 rows into the K/V cache at positions start_pos + t:
 /// cache[(start_pos + t)][row_dim]. `kv_dtype` is 0 for f16 rows, 1 for Q8_0
-/// and 2 for Q6_0 rows (kv_layout.hpp), which quantize in place.
+/// and 2 for Q6_0 rows (kv_layout.hpp), which quantize in place; Q6_0 rows
+/// must have `row_dim % 64 == 0` for KvQ6Load8Half.
 void StoreKv(const float* src, void* cache, std::uint32_t n_tokens,
              std::uint32_t row_dim, const std::uint32_t* start_pos,
              hipStream_t stream, int kv_dtype);
