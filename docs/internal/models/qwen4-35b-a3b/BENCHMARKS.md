@@ -417,8 +417,9 @@ checks: decode streams cache hits, prefills misses, streams token-identical to
 a no-prefill reference cohort, and group counts equal to the policy's
 arithmetic over the calibration pass (3/4 groups at 2,048 tokens, 6/7 at
 8,192–131,072, where 200 ms's predicted 7 differs from the uncalibrated fallback
-of 8; the 2,048-token cells predict 4 at either rung and at the fallback, so
-the group check is evidence only at 8,192–131,072). The box drifted during the hour (solo reference drift −4.5 to −26.5 %
+of 8; at 2,048 tokens 250 ms predicts 3 against that fallback of 4 while
+200 ms's 4 equals it, so the 200 ms 2,048-token cells are degenerate). The box
+drifted during the hour (solo reference drift −4.5 to −26.5 %
 across the four sweep runs, the first run's opening reference cold), so the
 2,048-token cells are the noisiest and the signs matter more than the exact
 percentages.
