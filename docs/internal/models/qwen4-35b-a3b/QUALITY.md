@@ -374,13 +374,14 @@ scale, and checks that a decode-requantize is a fixed point.
 
 ## Q6_0 K/V cache
 
-`--kv-dtype q6_0` is a fidelity-first prototype that stores the ten
-full-attention layers' persistent K/V rows as Q6_0: 32-value blocks, one fp16
-scale per block with `d = amax / 31`, 6-bit signed two's-complement codes
-clamped to ±31, and the row layout `[16 fp16 scales][256 B low nibbles][128 B
-high 2-bit]` = 416 B against 1,024 B f16 and 544 B q8_0
-(`src/families/qwen/qwen4exp_engine/kv_layout.hpp`). No timing has been
-measured yet; a perf pass would follow if the storage is accepted.
+`--kv-dtype q6_0` stores the ten full-attention layers' persistent K/V rows as
+Q6_0: 32-value blocks, one fp16 scale per block with `d = amax / 31`, 6-bit
+signed two's-complement codes clamped to ±31, and the row layout `[16 fp16
+scales][256 B low nibbles][128 B high 2-bit]` = 416 B against 1,024 B f16 and
+544 B q8_0 (`src/families/qwen/qwen4exp_engine/kv_layout.hpp`). It runs at
+speed parity with q8_0 (prefill within −0.7%, decode within +0.4%, ranges
+overlapping; see BENCHMARKS) while cutting per-token state by 19% (10.8 against
+13.3 KiB) and K/V rows by 24%; the cost is 1.23× q8_0's mean KL.
 
 The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512` over
 the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
