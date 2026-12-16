@@ -654,5 +654,43 @@ Memory the engine claims (`Engine::session_bytes`), one session:
 --decode 40 --kv-dtype q6_0`: 3,166,223,336 B at 200,704, 40.8% of f16 and
 76.3% of q8_0; 14,440,512,488 B at 1,048,576, 40.6% of f16.)
 
-Timing has not been measured yet. A follow-up will run `inkling2_bench` on
-`q6_0` against `q8_0` and `f16`; no speed claim is made here.
+Timing, measured on `5b58d311` with branch `feat/inkling2-q8-q6` at `dddf0988`
+(December 16, 2026, ROCm `/opt/rocm/core-10.2`, gfx1151, 64 GB, UD-Q4_K_XL,
+`platform_profile=performance` before and after every run, ids `210k.bin`):
+`inkling2_bench --model GGUF --ids 210k.bin --ctx 200704 --ctxs
+2048,32768,131072,200000 --decode 32 --kv-dtype <storage>`. Two timed passes per
+storage with the storage order reversed between passes, after one discarded
+warm-up sweep; 2,048 prefill measured hot (second and third of three 2,048
+prefills per run, four samples per storage, spread 0.26-0.53%); the other cells
+are medians of two full-sweep runs. Each storage's logits hashes are identical
+between passes and with the warm-up, and the f16/q8_0 hashes match the earlier
+session. This fresh session measured f16 and q8_0 alongside q6_0: 0.1-1.3%
+below the table above on prefill and within 0.3 tok/s on decode.
+
+| Depth (tokens) | pp f16 | pp q8_0 | pp q6_0 | tg f16 (tok/s) | tg q8_0 (tok/s) | tg q6_0 (tok/s) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 2,795 | 2,730 | 2,728 | 47.5 | 48.1 | 47.6 |
+| 32,768 | 2,500 | 2,373 | 2,315 | 37.4 | 40.0 | 40.0 |
+| 131,072 | 1,835 | 1,747 | 1,689 | 24.4 | 30.3 | 31.8 |
+| 200,000 | 1,538 | 1,463 | 1,409 | 19.3 | 26.1 | 27.8 |
+
+The f16 twins spread up to 5.5% on prefill and 4.1% on decode at 32,768 late in
+the sweep; q8_0 and q6_0 twins stayed within 1.2%, so differences under a few
+percent are not resolved.
+
+`q6_0` against `q8_0` / `f16`, prefill / decode:
+
+| Depth | pp q6_0 vs f16 | pp q6_0 vs q8_0 | tg q6_0 vs f16 | tg q6_0 vs q8_0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | -2.4% | -0.1% | +0.2% | -1.1% |
+| 32,768 | -7.4% | -2.4% | +6.9% | +0.1% |
+| 131,072 | -8.0% | -3.3% | +30.7% | +5.2% |
+| 200,000 | -8.4% | -3.7% | +44.2% | +6.3% |
+
+Unlike Qwen4 (where `q6_0` is a wash), `q6_0` gains real deep-decode speed over
+`q8_0` on Inkling: +5.2% at 131,072 and +6.3% at 200,000 tokens, a wash at
+32,768 (+0.1%) and -1.1% at 2,048, consistent with K/V-bandwidth-bound deep
+decode and the 23.5% smaller row (832 against 1,088 B). It pays 2.4-3.7% prefill
+against `q8_0` at depth (32,768-200,000; equal at 2,048) and stays 7.4-8.4%
+behind f16 prefill from 32,768 on. `q6_0` is a capacity option with a modest
+deep-decode bonus, not a replacement for `q8_0` overall.
