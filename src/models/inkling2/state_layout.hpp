@@ -1,8 +1,9 @@
 // Component layout of an Inkling 2 Mini session for Gufo's component cache.
 //
 // One session holds, per layer visit (48 of them), a K and a V row stream (8
-// heads x 128 = 1024 values; 2 KiB per row as fp16, 1088 B as Q8_0 -- see
-// kv_layout.hpp), and a short-convolution history. The 8 full-attention visits
+// heads x 128 = 1024 values; 2 KiB per row as fp16, 1088 B as Q8_0, 832 B as
+// Q6_0 -- see kv_layout.hpp), and a short-convolution history. The 8
+// full-attention visits
 // are append rows (the whole history); the 40 sliding-window visits are window
 // rows (the last 1024). Everything else
 // (conv state, logits of the last token, position and block framing) is private

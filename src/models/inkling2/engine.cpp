@@ -176,9 +176,10 @@ struct Engine::Impl {
   Engine* eng = nullptr;
   const Inkling2Config* cfg = nullptr;
   const Inkling2Weights* w = nullptr;
-  /// 1 when the session slots hold Q8_0 K/V rows (Engine::kv_dtype).
-  [[nodiscard]] int kv8() const {
-    return eng->kv_dtype() == KvDtype::kQ8_0 ? 1 : 0;
+  /// The runtime KvDtype code of the session slots (kv_layout.hpp: 0 = f16,
+  /// 1 = Q8_0, 2 = Q6_0).
+  [[nodiscard]] int kv_dtype_code() const {
+    return static_cast<int>(eng->kv_dtype());
   }
   hipStream_t s = nullptr;
   // Prefill side stream for projections that run beside larger ones.
@@ -1332,7 +1333,7 @@ struct Engine::Impl {
       pa.kc = slot.k;
       pa.vc = slot.v;
       pa.qn = p_qn16;
-      pa.kv8 = kv8();
+      pa.kv_dtype = kv_dtype_code();
       pa.rn = p_rn;
       pa.bt = F.bt;
       pa.sink = Sb;
@@ -2016,7 +2017,7 @@ struct Engine::Impl {
       ka.ldd = 64;
       ka.cap = VCap(slot_idx);
       ka.ri = VRows();
-      ka.kv8 = kv8();
+      ka.kv_dtype = kv_dtype_code();
       if (verify_mode)
         fs::KvPrep(ds, ka, nb);
     }
@@ -2049,7 +2050,7 @@ struct Engine::Impl {
       }
       aa.qk_thr = cfg->qk_clip;
       aa.r_thr = cfg->rel_clip;
-      aa.kv8 = kv8();
+      aa.kv_dtype = kv_dtype_code();
       aa.tau_floor = static_cast<float>(cfg->log_scale_floor);
       aa.tau_alpha = cfg->log_scale_alpha;
       aa.ldp = kSProj;
@@ -3170,6 +3171,12 @@ std::unique_ptr<Engine> Engine::Create(
     std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
     std::string* error, KvDtype kv_dtype) {
   try {
+    if (kv_dtype != KvDtype::kF16 && kv_dtype != KvDtype::kQ8_0 &&
+        kv_dtype != KvDtype::kQ6_0) {
+      if (error)
+        *error = "inkling2: unknown KV dtype";
+      return nullptr;
+    }
     auto e = std::unique_ptr<Engine>(new Engine());
     std::string why;
     auto bound = Inkling2Weights::Bind(*reader, &why);

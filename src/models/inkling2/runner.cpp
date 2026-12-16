@@ -2666,7 +2666,8 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
     // roughly 100,000 tokens, speeds decoding up by a quarter to a third
     // (docs/internal/models/inkling-2-mini/BENCHMARKS.md). `--kv-dtype f16`
     // keeps the fp16 cache this engine shipped before, which is bit-identical
-    // across the exactness guarantees and remains the numerical reference.
+    // across the exactness guarantees and remains the numerical reference;
+    // `--kv-dtype q6_0` is the 6-bit prototype storage.
     KvDtype kv_dtype = KvDtype::kQ8_0;
     if (const auto* value = ext::FindOption<std::string>(
             options.provider_options, "--kv-dtype")) {

@@ -275,14 +275,20 @@ int main(int argc, char** argv) {
       chunks_only = true;
     else if (k == "--draft")
       draft = next();
-    else if (k == "--kv-dtype")
-      kv_dtype = i2::ParseKvDtype(next());
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = i2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    }
   }
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_cache_test --model GGUF --ids ids.bin [--n "
                  "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--draft "
-                 "DRAFT] [--kv-dtype f16|q8_0]\n");
+                 "DRAFT] [--kv-dtype f16|q8_0|q6_0]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);

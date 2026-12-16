@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
   std::string model, draft, ids_in, lora;
   bool generic_loop = false;
   int prompt = 600, tokens = 48;
-  // The model default; --kv-dtype f16 is the reference.
+  // The model default; --kv-dtype f16 is the reference, q6_0 opt-in.
   auto kv_dtype = gufo::models::inkling2::KvDtype::kQ8_0;
   double min_acceptance = 0.2;  // 63.5% on the built-in prompt (UD-Q4_K_XL)
   for (int i = 1; i < argc; ++i) {
@@ -78,9 +78,14 @@ int main(int argc, char** argv) {
       tokens = std::atoi(next().c_str());
     else if (k == "--min-acceptance")
       min_acceptance = std::atof(next().c_str());
-    else if (k == "--kv-dtype")
-      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else {
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown option %s\n", k.c_str());
       return 2;
     }

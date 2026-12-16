@@ -35,9 +35,10 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
         "inkling2: sliding-window ring smaller than a checkpoint keeps");
   cache::Rows window = kWindowRows;
   // A component's `layout_version` names its row format, so a cache payload
-  // written as f16 never pairs with a Q8_0 session (the row bytes differ too).
+  // written as f16, Q8_0 or Q6_0 never pairs with a session of another
+  // storage (the row bytes differ too).
   const std::size_t kv_row = KvRowBytes(kv_dtype);
-  const std::uint32_t kv_version = kv_dtype == KvDtype::kQ8_0 ? 2 : 1;
+  const std::uint32_t kv_version = KvLayoutVersion(kv_dtype);
   const auto add = [&](Part part, cache::ComponentKind kind, std::size_t row,
                        std::size_t state, std::uint32_t visit, bool global,
                        std::uint32_t version = 1) {

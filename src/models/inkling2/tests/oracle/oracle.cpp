@@ -43,7 +43,8 @@ struct Args {
   std::size_t n = 1024;
   std::uint32_t ctx = 0;
   // The fp16 storage is the reference these dumps are compared against; the
-  // model's shipping default is Q8_0, which --kv-dtype q8_0 selects.
+  // model's shipping default is Q8_0, which --kv-dtype q8_0 selects, and
+  // --kv-dtype q6_0 selects the 6-bit prototype storage.
   gufo::models::inkling2::KvDtype kv_dtype =
       gufo::models::inkling2::KvDtype::kF16;
 };
@@ -94,9 +95,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "bad --lora-scale %s\n", v.c_str());
         return 2;
       }
-    } else if (k == "--kv-dtype")
-      a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else if (k == "--ctx")
+    } else if (k == "--kv-dtype") {
+      try {
+        a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else if (k == "--ctx")
       a.ctx =
           static_cast<std::uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
     else {
