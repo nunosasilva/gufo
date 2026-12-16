@@ -280,31 +280,37 @@ default and `--kv-dtype f16` the opt-out.
 
 `--kv-dtype q4_0` stores both planes as Q4_0 rows (576 B, 32 values per fp16
 scale, 4-bit quants); `--kv-dtype q8_0/q4_0` keeps Q8_0 keys and takes the
-4-bit values. Both are opt-in. They hold 28% and 41% of the fp16 state against
-Q8_0's 53%, and they cost quality, so Q8_0 stays the default.
+4-bit values. Both are opt-in. They hold 28.8% and 41.6% of the fp16 state
+against Q8_0's 54.4% at 2,048 positions, and they cost quality, so Q8_0 stays
+the default.
 
-Same build (`feat/inkling2-kv-q4` on `9594b1cc`, rebased since onto `42ab92b2`,
-`720002c8` and `adb90a36`; the dtype gates were re-run on `adb90a36` and reproduced
-this table exactly), UD-Q4_K_XL,
-`ids.bin`, 2,048
-prompt positions then 64 greedy tokens, `inkling2_kv_dtype_test --kv-dtype
-<storage> --min-top1 93`; KL over the fp16 run's top 64 plus a tail bucket on
-the tool's 8 sampled positions. gfx1151, platform profile `performance`.
+Measured on `feat/inkling2-kv-q4` at `5b58d311` (rebased from `9594b1cc` via
+`42ab92b2`, `720002c8` and `adb90a36`; ROCm `/opt/rocm/core-10.2`, December 16,
+2026), UD-Q4_K_XL, `ids.bin`, 2,048 prompt positions then 64 greedy tokens,
+`inkling2_kv_dtype_test --kv-dtype <storage> --min-top1 93`; KL over the fp16
+run's top 64 plus a tail bucket on the tool's 8 sampled positions. gfx1151,
+platform profile `performance`.
 
 | Storage | top-1 | mean KL | max KL | greedy equal |
 | --- | ---: | ---: | ---: | ---: |
 | f16 | reference | | | |
-| q8_0 | 1,991/2,048 (97.22%) | 6.060e-3 | 2.298e-2 | 64/64 |
-| q8_0/q4_0 | 1,947/2,048 (95.07%) | 3.102e-2 | 1.121e-1 | 64/64 |
-| q4_0 | 1,917/2,048 (93.60%) | 5.031e-2 | 1.802e-1 | 12/64 (splits at step 3) |
+| q8_0 | 1,988/2,048 (97.07%) | 4.746e-3 | 1.546e-2 | 64/64 |
+| q8_0/q4_0 | 1,915/2,048 (93.51%) | 4.709e-2 | 3.209e-1 | 7/64 (splits at step 3) |
+| q4_0 | 1,911/2,048 (93.31%) | 5.425e-2 | 3.178e-1 | 64/64 |
 
-The 512-position run of the same stream reads 96.68 / 93.95 / 92.77%; agreement
-rises with the sample, so quote the 2,048-position rows. The value plane carries
-most of the cost: 4-bit values behind 8-bit keys already lose 2.15 points of
-top-1 and take the KL from 6.1e-3 to 3.1e-2 (5.1x), and 4-bit keys add 1.47
-points and 1.6x more (8.3x against Q8_0). The Q8_0 row above and the Q8_0
-section's figures differ only by the token stream: this change leaves the f16
-and Q8_0 paths' logits byte-identical (below), so the base cannot be the cause.
+The 512-position run of the same stream reads 488/512 (95.31%), 473/512 (92.38%)
+and 470/512 (91.80%) top-1 for `q8_0`, `q8_0/q4_0` and `q4_0`, with greedy 12/64,
+14/64 and 20/64 and mean KL 5.5e-3, 5.8e-2 and 2.8e-2; agreement rises with the
+sample, so quote the 2,048-position rows. The value plane carries most of the
+cost: 4-bit values behind 8-bit keys already lose 3.56 points of top-1 and take
+the KL from 4.7e-3 to 4.7e-2 (9.9x), and 4-bit keys add 0.20 points and 1.2x
+more (11.4x against Q8_0). The Q8_0 row above matches the `5b58d311` Q8_0
+figures in the Q8_0 section (same `ids.bin` stream); the earlier December 5,
+`1f7792ba` rows there were measured on a different base, so compare within a
+table, not across. Between `adb90a36` (ROCm 10.1) and `5b58d311` (ROCm 10.2)
+even the fp16 baseline moved (14/512 prefill top-1 flips on the same model and
+ids; the `5b58d311` f16 oracle dumps are byte-identical to upstream's), so
+December 5's numbers are not expected to reproduce to the last point.
 
 The format's step is `amax/7` per block, so a block's codes span 1..15 (the
 `-8` code is unreachable: no value exceeds `amax = 7 d`), i.e. 14% of the block
@@ -319,30 +325,32 @@ not worth a new layout version.
 Every guarantee the fp16 storage makes still holds bit for bit, and the f16 and
 Q8_0 paths are untouched:
 
-- `inkling2_bench --kv-dtype {f16,q8_0}` prints the logits hashes the branch
-  without this change prints, at 2,048 / 32,768 / 131,072 tokens
-  (`4e29085882de3f87`, `d378ea6f332a8f42`, `5daf7acdae4593ae`; q8_0
-  `d40565c5c7e53740`, `3f0136cb787c0805`, `cf8cc8e05f901cb9`), so the fp16
-  instruction stream is upstream's.
+- `inkling2_oracle --kv-dtype f16` dumps at 512 positions are byte-identical to
+  the `origin/main` `5b58d311` build for prefill and `--single`
+  (`7c1dd1e3ae0cf84cd43b2e85ddb512c31c6329d8de2bf825232e43cdadffac05`,
+  `a5f96f9bb410b4437a109c688ae279cb985bf100dcb051e77c810f9379b633e5`);
+  the `9594b1cc` bench logits hashes (`4e29085882de3f87`, `d378ea6f332a8f42`,
+  `5daf7acdae4593ae`; q8_0 `d40565c5c7e53740`, `3f0136cb787c0805`,
+  `cf8cc8e05f901cb9`) were not re-measured on `5b58d311`.
 - `inkling2_cache_test --kv-dtype {q4_0,q8_0/q4_0}` passes the 22 chunkings,
   both restores, the layered prefills and the six in-pass checkpoints with
   `max |dlogit| 0.000e+00`.
-- `inkling2_spec_test --kv-dtype q4_0`: 48 drafted tokens equal to plain
-  decoding, 38 of 63 proposals kept (60.3%); 43 of 63 (68.3%) as `q8_0/q4_0`.
-  The drafter's own context rows stay fp16, so acceptance tracks the target's
-  distribution.
+- `inkling2_spec_test`: `q8_0` and `q4_0` each draft 50 tokens equal to plain
+  decoding with 40 of 63 proposals kept (63.5%); `q8_0/q4_0` drafts 53 equal
+  tokens with 40 of 84 kept (47.6%). The drafter's own context rows stay fp16,
+  so acceptance tracks the target's distribution.
 - `inkling2_kv_contract_test` compares both decode kernels bit for bit against
   the fp16 kernel reading the rows' dequantization, and drives every writer
   (`KvPrep`, and the prefill write with and without the short convolution) on
   synthetic K/V: 46 rows and 47,104 values per storage, worst error 0.97 of its
-  quantization bound. Exchanging the two nibbles of a byte in either writer,
-  moving a quant stride or a scale index by one byte, or a Q8_0 quant by one
-  makes it fail, which is how its sensitivity was checked.
+  quantization bound (0.71 for `q8_0`). Exchanging the two nibbles of a byte in
+  either writer, moving a quant stride or a scale index by one byte, or a Q8_0
+  quant by one makes it fail, which is how its sensitivity was checked.
 
 `--kv-dtype q4_0/q8_0` (4-bit keys over 8-bit values) is rejected, and not as a
 quality trade: it occupies the same 1,664 B per row pair as `q8_0/q4_0` and
-measured 1.47 points of top-1 *lower*, so it is strictly dominated. The
-narrower plane may only be V.
+measured 1.47 points of top-1 *lower* on `9594b1cc`, so it is strictly
+dominated. The narrower plane may only be V.
 
 ## Functional suites
 
