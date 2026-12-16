@@ -458,8 +458,11 @@ The scheduler drives it:
    session below such a write (a later piece would read pages mapped again,
    zeroed), and drops a frontier that a write still reads last: dropping it
    fails the write, and with it the checkpoint that brings the conversation
-   back. Admission keeps that frontier for up to 30 s from its capture
-   (`ComponentTextCache::kStateWriteWait`) and retries once the write has
+   back. Admission keeps that frontier while the write queue makes
+   progress (a piece settled within `ComponentTextCache::kStateWriteWait`, 30 s)
+   and for at most `kStateWriteHoldSteps` such windows (5 min) from its capture,
+   then reclaims it even if the queue still progresses; a queue with no progress
+   for 30 s is reclaimed at once. Admission retries once the write has
    published; a decoding request does not wait for one. `event=state_reclaimed`
    reports `deferred_writes` and `dropped_writes`.
 3. **Queue.** A request that still does not fit waits, in arrival order (a
