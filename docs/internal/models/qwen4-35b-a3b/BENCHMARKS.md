@@ -292,7 +292,7 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 Measured on the pre-rebase 8-slot branch, whose cadence code is the same as this
 branch's (`src/runtime/sched/policy.{hpp,cpp}`, `tests/runtime/sched/policy_test.cpp`,
 `kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`); not
-retaken on `adb90a36`.
+retaken on `adb90a36` or `5b58d311`.
 
 A prompt that prefills beside decoders is split by layers, with one decode round
 between groups, so a decoder waits one group rather than one 4,096-row pass. A

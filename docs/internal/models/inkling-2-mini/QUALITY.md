@@ -1,7 +1,7 @@
 # Inkling 2 Mini quality
 
-Strix Halo (gfx1151, ROCm 10.1), Unsloth `UD-Q4_K_XL` revision `8078d149`,
-Gufo `94ef8903` and later (November 24, 2026) unless noted.
+Strix Halo (gfx1151, ROCm 10.1 unless noted), Unsloth `UD-Q4_K_XL` revision
+`8078d149`, Gufo `94ef8903` and later (November 24, 2026) unless noted.
 
 ## Logits against llama.cpp
 
@@ -115,11 +115,22 @@ AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
 GB/s write (`tools/bench/gfx1151_peak.hip`)
 (the earlier rows in this file were recorded on the 128 GB variant).
 
+The branch is now rebased onto `5b58d311` (ROCm `/opt/rocm/core-10.2`,
+December 16, 2026); the gates in this section were re-run there (contract,
+chunk invariance, verification, drafter), and the f16 oracle dumps at 512
+positions are byte-identical to upstream's. The December 5, `1f7792ba` quality
+tables below were not re-run on `adb90a36` or `5b58d311`; the current-base
+`inkling2_kv_dtype_test` runs on `ids.bin` read 488/512 (95.31%) top-1 at 512
+positions (KL mean 5.506e-3, max 1.110e-2; greedy 12/64) and 1,988/2,048
+(97.07%) at 2,048 positions (KL mean 4.746e-3, max 1.546e-2; greedy 64/64).
+The greedy split point moves with the base.
+
 Every guarantee in the table above holds **bit for bit in either storage**:
 `inkling2_cache_test --kv-dtype q8_0` passes the 22 chunkings, both restores,
 the layered prefills and the six in-pass checkpoints with `max |dlogit|
 0.000e+00`, and `inkling2_bench --spec 2,3,4,5 --kv-dtype q8_0` reports
-`mismatched 0` (verification rows equal one-token decodes, greedy and sampled).
+`mismatched 0` (verification rows equal one-token decodes, greedy and sampled;
+re-run on `5b58d311` at 64 and 4,096 tokens).
 Quantization happens on write and every reader dequantizes into the fp16
 registers the fp16 path loads, so no attention, softmax or reduction order
 changes; only the stored values are rounded. `inkling2_kv_contract_test` proves
@@ -140,8 +151,8 @@ packing is covered too. (A scale stored at a neighbouring block of the same head
 invariant *and* within a few percent of the right value — a head's block scales
 are close — so only the reader contract above can catch that class.)
 
-What the rounding costs, same prompt (512-token WikiText-2 test text), fp16
-run against Q8_0 run:
+What the rounding costs on the December 5, `1f7792ba` build, same prompt
+(512-token WikiText-2 test text), fp16 run against Q8_0 run:
 
 | Measure | Value |
 | --- | --- |
@@ -155,7 +166,7 @@ For scale: Gufo's fp16 path is 1.593e-3 mean KL from the llama.cpp teacher
 difference itself.
 
 The same comparison over a 2,048-token prefix of the same text, 64 greedy
-steps:
+steps on `1f7792ba`:
 
 | Measure | 256 positions | 2,048 positions |
 | --- | --- | --- |
@@ -196,8 +207,9 @@ depth-dependent.
 
 ### DFlash2 and the functional suites
 
+On `5b58d311` (ROCm 10.2, December 16, 2026),
 `inkling2_spec_test --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` passes with
-`--kv-dtype q8_0` exactly as with fp16: 57 and 71 verification rows
+`--kv-dtype q8_0` exactly as with fp16: 49 and 71 verification rows
 (2 and 64 rows per step) with 0 mismatches, a 48-row batched decode and a
 31-step/198-row batched verify with 0 mismatches, 50 of 50 drafted tokens equal
 to plain decoding, 40 of 63 proposals accepted in both (63.5%), and 3
