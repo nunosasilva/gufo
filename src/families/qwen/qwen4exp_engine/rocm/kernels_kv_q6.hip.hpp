@@ -15,26 +15,6 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
-
-/// Calls `fn` with `std::integral_constant<KvDtype, ...>` for the runtime
-/// storage selector; false when the selector names no storage.
-template<typename Fn>
-bool WithKvDtype(int dtype, Fn&& fn) {
-  switch (dtype) {
-    case static_cast<int>(KvDtype::kF16):
-      fn(std::integral_constant<KvDtype, KvDtype::kF16>{});
-      return true;
-    case static_cast<int>(KvDtype::kQ8_0):
-      fn(std::integral_constant<KvDtype, KvDtype::kQ8_0>{});
-      return true;
-    case static_cast<int>(KvDtype::kQ6_0):
-      fn(std::integral_constant<KvDtype, KvDtype::kQ6_0>{});
-      return true;
-    default:
-      return false;
-  }
-}
-
 inline namespace kv_q6_detail {
 
 __device__ __forceinline__ float KvQ6Scale(const std::uint8_t* row,
@@ -69,9 +49,10 @@ __device__ __forceinline__ float KvQ6Value(const std::uint8_t* row,
 
 /// The same eight values packed as halves, for the paths that stage a tile
 /// into LDS unchanged. `offset` is a multiple of 8 within a block (so all
-/// eight share one scale), and the row's scale bytes plus the offset keep the
-/// nibble load 4-byte aligned and the high-bit load 2-byte aligned at the
-/// model's 512-value row (and TP=2's 256-value row).
+/// eight share one scale). Requires `KvQ6Aligned(kv_dim)` (`kv_dim % 64 ==
+/// 0`), which keeps the nibble load 4-byte aligned and the row stride
+/// 4-byte aligned; the host geometry guards enforce it, and the model's rows
+/// are 512 values (TP=2: 256).
 __device__ __forceinline__ uint4 KvQ6Load8Half(const std::uint8_t* row,
                                                std::uint32_t kv_dim,
                                                std::uint32_t offset) {
@@ -107,8 +88,10 @@ __device__ __forceinline__ std::uint8_t KvQ6QuantizeLane(float value,
 #pragma unroll
   for (int offset = 16; offset > 0; offset >>= 1)
     amax = fmaxf(amax, XorLane(amax, offset));
-  // A block with no finite positive magnitude stores zero scale and zero
-  // codes, which decode as zero. Tested *before* any clamp: fminf returns the
+  // A block with no finite positive magnitude (all zero, NaN or infinite)
+  // stores zero scale and zero codes, which decode as zero. A block mixing a
+  // NaN with finite values keeps the finite scale and the NaN lane saturates
+  // to the clamp, matching Q8_0. Tested *before* any clamp: fminf returns the
   // non-NaN operand, so clamping a NaN `amax` first would store a saturated
   // block instead of a zeroed one.
   if (!(amax > 0.0f) || !isfinite(amax)) {

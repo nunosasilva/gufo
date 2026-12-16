@@ -740,10 +740,20 @@ void KvSnapshotChecks(const Executor& f16_source,
             std::string{"a "} + std::string{qfn::KvDtypeName(cases[i].dtype)} +
                 " payload into a " +
                 std::string{qfn::KvDtypeName(cases[j].dtype)} + " executor");
+  // A corrupt or future nonzero storage tag must be refused rather than
+  // aliasing onto f16 (0 is the only legacy f16 tag).
+  for (std::size_t j = 0; j < execs.size(); ++j) {
+    auto corrupt = payloads[0];
+    const std::uint32_t unknown_tag = 3;
+    std::memcpy(corrupt.data() + 100, &unknown_tag, sizeof(unknown_tag));
+    refuses(*execs[j], kContext, corrupt,
+            "an unknown-storage-tag payload into a " +
+                std::string{qfn::KvDtypeName(cases[j].dtype)} + " executor");
+  }
   std::cout << "K/V checkpoints: f16 " << sizes[0] << " B, q8_0 " << sizes[1]
             << " B, q6_0 " << sizes[2]
-            << " B; tags 0/1/2, round trips byte-identical, cross-storage "
-               "refused\n";
+            << " B; tags 0/1/2, unknown tag refused, round trips "
+               "byte-identical, cross-storage refused\n";
 }
 
 /// A wide copy verification (ForwardWide) must give every row the logits of

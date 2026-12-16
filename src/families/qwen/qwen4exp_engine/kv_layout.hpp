@@ -10,9 +10,10 @@
 // Q8_0 values are `q * d`, `d = amax / 127` (ggml Q8_0 semantics, q rounded to
 // nearest and clamped to -127..127, stored int8). Q6_0 values are `q * d`,
 // `d = amax / 31`, q rounded to nearest and clamped to -31..31, stored as the
-// 6-bit two's complement code `q & 0x3F` (codes 1..63 for -31..31, code 0 and
-// the unused -32/32 slot; low four bits in a nibble byte, high two bits in the
-// high-bit plane). In both, `d` is the stored fp16 scale; readers dequantize
+// 6-bit two's complement code `q & 0x3F` (codes 0..31 decode as 0..+31 and
+// codes 33..63 as -31..-1; code 32 would decode as -32 and is never written;
+// low four bits in a nibble byte, high two bits in the high-bit plane). In
+// both, `d` is the stored fp16 scale; readers dequantize
 // into exactly the fp16 registers the f16 path loads, so no attention,
 // softmax or reduction order changes: the f16 instruction stream is the one
 // this engine already runs. Writers and readers agree bit for bit
@@ -45,18 +46,18 @@ static_assert(static_cast<int>(KvDtype::kQ6_0) == 2);
 inline constexpr std::uint32_t kKvQ8Group = 32;
 inline constexpr std::uint32_t kKvQ6Group = 32;
 static_assert(kKvQ6Group == kKvQ8Group);
-/// Bytes of one block's scale.
+/// Bytes of one block's scale (shared by Q8_0 and Q6_0).
 inline constexpr std::size_t kKvQ8ScaleBytes = sizeof(std::uint16_t);
-inline constexpr std::size_t kKvQ6ScaleBytes = sizeof(std::uint16_t);
 /// Largest scale a Q8_0 block may store. The reader computes `q * d` in f16,
 /// so the largest code times the scale must stay inside f16: 127 * 515.5 =
 /// 65,468.5, below f16's largest finite value (65,504), and 515.5 is the
 /// largest f16 for which that holds (the next one, 516, overflows). The writer
 /// clamps the quotient `amax / 127` to this before rounding it, so a block
 /// whose largest value is above 127 * 515.5 saturates at +-65,468 rather than
-/// overflowing a scale to infinity. Only a block with no finite positive
-/// magnitude (`amax` zero, NaN or infinite) stores a zero scale and zero codes,
-/// and it decodes as zero, never as NaN.
+/// overflowing a scale to infinity. A block with no finite positive magnitude
+/// (all zero, NaN or infinite) stores a zero scale and zero codes, and it
+/// decodes as zero, never as NaN; a block mixing a NaN with finite values is
+/// quantized from the finite values and the NaN lane saturates to the clamp.
 inline constexpr float kKvQ8MaxScale = 515.5F;
 /// Largest scale a Q6_0 block may store: 31 * 2112 = 65,472 <= 65,504, while
 /// the next f16 scale (2,114) gives 31 * 2,114 = 65,534 > 65,504; 2,112 is
@@ -93,18 +94,28 @@ inline constexpr std::size_t kKvQ8BlockBytes = kKvQ8ScaleBytes + kKvQ8Group;
   return kv_dim != 0 && kv_dim % kKvQ8Group == 0;
 }
 
+/// Q6_0's 8-value load reads a 4-byte nibble word at
+/// `KvScaleBytes(kv_dim) + offset / 2` and rows are 4-byte strided, so both
+/// need `kv_dim % 64 == 0` (two 32-value blocks).
+[[nodiscard]] constexpr bool KvQ6Aligned(std::uint32_t kv_dim) {
+  return kv_dim != 0 && kv_dim % (2 * kKvQ6Group) == 0;
+}
+static_assert(KvQ6Aligned(256) && KvQ6Aligned(512));
+
 /// Whether this model's attention geometry can be stored quantized (Q8_0 or
 /// Q6_0). The row being whole blocks is not enough:
 ///  - `PrepareAttention` quantizes one head at a time, at `head * head_dim`,
 ///    with one warp per 32-value block, so a head must itself be whole blocks
 ///    or two heads would share a block and its scale;
-///  - the re-rotation kernel decodes a head into 256 bytes of shared memory;
+///  - the re-rotation kernel decodes a head into shared memory (256 floats,
+///    or 1 KiB);
 ///  - it runs one block per rotated pair, so the launch has a full warp only
-///    when `rotary_dim >= 2 * 32` (below that `waves` would be 0).
+///    when `rotary_dim` is a positive multiple of 64 (below 64 `waves` would
+///    be 0, and a non-multiple leaves a partial warp in the last wave).
 [[nodiscard]] constexpr bool KvQuantGeometry(std::uint32_t head_dim,
                                              std::uint32_t rotary_dim) {
   return KvQuantizable(head_dim) && head_dim <= 256 &&
-         rotary_dim >= 2 * kKvQ8Group;
+         rotary_dim >= 2 * kKvQ8Group && rotary_dim % (2 * kKvQ8Group) == 0;
 }
 
 [[nodiscard]] inline std::string_view KvDtypeName(KvDtype dtype) {

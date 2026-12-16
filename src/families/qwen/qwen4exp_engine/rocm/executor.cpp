@@ -2001,14 +2001,18 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   auto& state = layout.state;
   // The trunk's K/V rows take `KvDtype`; the MTP block's below stay f16. A
   // quantized row is whole 32-value blocks, which Model::Load also checks --
-  // here, where the row bytes are computed, is where it has to hold.
+  // here, where the row bytes are computed, is where it has to hold. Q6_0's
+  // 4-byte row loads also need the row width divisible by 64.
   if (options_.kv_dtype != KvDtype::kF16 &&
       (!KvQuantizable(heads.AttentionKvDim()) ||
-       !KvQuantGeometry(c.head_dim, c.rotary_dim)))
+       !KvQuantGeometry(c.head_dim, c.rotary_dim) ||
+       (options_.kv_dtype == KvDtype::kQ6_0 &&
+        !KvQ6Aligned(heads.AttentionKvDim()))))
     throw std::invalid_argument(
         "qwen4exp: quantized K/V rows (q8_0 or q6_0) need whole 32-value "
-        "blocks per KV head (head_dim a multiple of 32 and at most 256) and a "
-        "rotary width of at least 64");
+        "blocks per KV head (head_dim a multiple of 32 and at most 256), a "
+        "rotary width that is a positive multiple of 64, and a q6_0 row "
+        "width divisible by 64");
   const std::size_t kv_row =
       KvRowBytes(heads.AttentionKvDim(), options_.kv_dtype);
   const std::size_t index_bytes =
@@ -2276,7 +2280,8 @@ void Executor::CopyNativeKeys(const Session& s, const void* rows,
                      : draft ? model_->draft_heads().attn_kv
                              : model_->trunk_heads().attn_kv;
   const auto dim = pooled ? c.indexer_head_dim : c.head_dim;
-  // Rows are addressed in bytes: a quantized trunk row is 544 B, not 1,024.
+  // Rows are addressed in bytes: a quantized trunk row is narrower than
+  // 1,024 B (544 B as q8_0, 416 B as q6_0).
   const std::size_t row_bytes = models::qwen4exp::KvRowBytes(
       static_cast<std::uint32_t>(heads * dim), dtype);
   const auto* source =

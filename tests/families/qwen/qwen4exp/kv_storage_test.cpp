@@ -8,11 +8,11 @@
 // high-bit bytes]). Three things have to hold, and each phase pins one:
 //
 // 1. Row format. StoreKv quantizes synthetic rows; the row's scales must sit at
-//    bytes [0, 32) and its codes at [32, 544), every block whose values are not
-//    all zero must quantize its largest magnitude to +-127, every scale must be
-//    finite and non-negative, and a dequantize-then-requantize of the stored
-//    values must return the same codes (the writer divides by the scale it
-//    keeps, so the round trip is a fixed point).
+//    bytes [0, 32), the codes immediately after them, every block whose values
+//    are not all zero must quantize its largest magnitude to the full code,
+//    every scale must be finite and non-negative, and a dequantize-then-
+//    requantize of the stored values must return the same bytes (the writer
+//    divides by the scale it keeps, so the round trip is a fixed point).
 //
 // 2. Readers dequantize exactly as documented. This phase builds one synthetic
 //    cache, encodes it to Q8_0 or Q6_0 rows, and decodes those rows into an f16
@@ -27,7 +27,7 @@
 //    (prefill, masked and dense).
 //
 // 3. Writers and re-rotations. `PrepareAttention` writes K after RoPE and V
-//    from the raw projection; its Q8_0 rows must dequantize to within the
+//    from the raw projection; its quantized rows must dequantize to within the
 //    quantization bound of the f16 rows the same kernel writes from the same
 //    inputs. `RerotateKeys` re-encodes a quantized K cache under a changed YaRN
 //    factor: the result must match what re-rotating the f16 cache and
@@ -310,7 +310,7 @@ void RowFormat(qfn::KvDtype dtype) {
             worst, static_cast<double>(
                        std::fabs(__half2float(decoded[b * group + i]) - want)));
         Require(std::fabs(__half2float(decoded[b * group + i]) - want) <=
-                    d * 0.5F + 2e-3F,
+                    d * 0.5F + 1e-3F,
                 "a stored value exceeds half a step of its scale");
       }
     }
@@ -722,7 +722,7 @@ void Writers(qfn::KvDtype dtype) {
               __half2float(halves[std::size_t{t} * kKvWidth + at]);
           const float got = __half2float(decoded[at]);
           worst = std::max(worst, static_cast<double>(std::fabs(got - want)));
-          Require(std::fabs(got - want) <= d * 0.5F + 4e-3F,
+          Require(std::fabs(got - want) <= d * 0.5F + 2e-3F,
                   "a written row exceeds half a step of its scale");
         }
       }
@@ -811,7 +811,7 @@ void Rerotate(qfn::KvDtype dtype) {
             __half2float(f16_rows[std::size_t{r} * kKvWidth + at]);
         const float got = __half2float(decoded[at]);
         worst = std::max(worst, static_cast<double>(std::fabs(got - want)));
-        Require(std::fabs(got - want) <= d * 0.5F + 4e-3F,
+        Require(std::fabs(got - want) <= d * 0.5F + 2e-3F,
                 "a re-rotated row exceeds half a step of its scale");
       }
     }
@@ -1072,6 +1072,41 @@ void BatchPaths() {
   }
 }
 
+template<typename Fn>
+void Refuses(const char* what, Fn&& fn) {
+  try {
+    fn();
+  } catch (const std::invalid_argument&) {
+    return;
+  }
+  throw std::runtime_error(std::string{what} + " was accepted");
+}
+
+void GuardChecks() {
+  Refuses("StoreKv unknown storage", [] {
+    q::StoreKv(nullptr, nullptr, 0, kKvWidth, nullptr, nullptr, 3);
+  });
+  Refuses("StoreKv misaligned Q6_0 row", [] {
+    q::StoreKv(nullptr, nullptr, 0, 96, nullptr, nullptr,
+               static_cast<int>(qfn::KvDtype::kQ6_0));
+  });
+  Refuses("Attention unknown storage", [] {
+    q::Attention(nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, 1, 1,
+                 nullptr, 24, 2, kDim, kRatio, nullptr, nullptr, nullptr, 0, 0,
+                 3);
+  });
+  Refuses("AttentionBatch unknown storage", [] {
+    const q::AttentionBatchTable table{nullptr, nullptr};
+    q::AttentionBatch(nullptr, nullptr, 0, nullptr, nullptr, 1, 1, 24, 2, kDim,
+                      kRatio, nullptr, nullptr, 0, 0, table, 3, nullptr);
+  });
+  Refuses("RerotateKeys unknown storage", [] {
+    qfn::YarnRope off;
+    q::RerotateKeys(nullptr, nullptr, 0, 1, kKvHeads, kDim, 64, 1, 10000.0F,
+                    nullptr, off, off, nullptr, 3);
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1091,6 +1126,7 @@ int main(int argc, char** argv) {
     return 77;
   }
   try {
+    GuardChecks();
     for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0}) {
       RowFormat(dtype);
       std::printf(

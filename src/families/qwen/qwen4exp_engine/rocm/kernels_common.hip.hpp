@@ -16,10 +16,39 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "src/families/qwen/qwen4exp_engine/kv_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
+
+/// Throws for a runtime storage selector that names no KvDtype.
+inline void CheckKvDtype(int dtype) {
+  if (dtype != static_cast<int>(KvDtype::kF16) &&
+      dtype != static_cast<int>(KvDtype::kQ8_0) &&
+      dtype != static_cast<int>(KvDtype::kQ6_0))
+    throw std::invalid_argument("qwen4exp: unknown K/V storage");
+}
+
+/// Calls `fn` with `std::integral_constant<KvDtype, ...>` for the runtime
+/// storage selector; false when the selector names no storage.
+template<typename Fn>
+bool WithKvDtype(int dtype, Fn&& fn) {
+  switch (dtype) {
+    case static_cast<int>(KvDtype::kF16):
+      fn(std::integral_constant<KvDtype, KvDtype::kF16>{});
+      return true;
+    case static_cast<int>(KvDtype::kQ8_0):
+      fn(std::integral_constant<KvDtype, KvDtype::kQ8_0>{});
+      return true;
+    case static_cast<int>(KvDtype::kQ6_0):
+      fn(std::integral_constant<KvDtype, KvDtype::kQ6_0>{});
+      return true;
+    default:
+      return false;
+  }
+}
+
 namespace {
 
 constexpr unsigned kThreads = 256;

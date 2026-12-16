@@ -559,10 +559,10 @@ std::vector<cache::RestoredRows> ContinuationAdapter::BeginSharedRestore(
     for (auto& plan : plans) {
       const auto adopted = plan.pages.Apply(plan.rows);
       // A component can adopt a peer's mapped pages only when its row divides a
-      // page: 1,024 does, so f16 K/V shares and a Q8_0 row (544 B) never does.
-      // That is why a quantized K/V component's capture copies instead of
-      // sharing; making it byte-granular is a change to the shared runtime, not
-      // to this layout (BENCHMARKS.md, "Q8_0 K/V cache").
+      // page: 1,024 does, so f16 K/V shares and a quantized row (544 B Q8_0,
+      // 416 B Q6_0) never does. That is why a quantized K/V component's capture
+      // copies instead of sharing; making it byte-granular is a change to the
+      // shared runtime, not to this layout (BENCHMARKS.md, "Q8_0 K/V cache").
       const auto rows = kPageBytes / plan.row_bytes;
       for (std::size_t p = 0; p < adopted.size(); ++p) {
         if (!adopted[p])
