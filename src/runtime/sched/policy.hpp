@@ -24,11 +24,12 @@ inline constexpr std::size_t kPrefillUnitTokens = 512;
 /// Longest a decoder should wait for one layer group of a pass of more than
 /// one unit of tokens. The group count follows from the measured pass time,
 /// up to the profile's maximum and one group per unit of the pass's tokens.
-/// Measured on gfx1151 against a 250 ms target over 2,048-131,072-token
-/// prompts beside one and four decoders: 200 ms costs a served prompt 0-4.5%
-/// of its wall and gives the decoders beside it 14-27% more tokens during the
-/// pass, with the longest wait they see falling 11-25%. The next rung, 167 ms,
-/// costs 10-15% in two measured cells
+/// Measured on gfx1151 on the pre-rebase 8-slot branch (re-measured on
+/// `5b58d311` in the same section) against a 250 ms target over
+/// 2,048-131,072-token prompts beside one and four decoders: 200 ms costs a
+/// served prompt 0-4.5% of its wall and gives the decoders beside it 14-27%
+/// more tokens during the pass, with the longest wait they see falling 11-25%.
+/// The next rung, 167 ms, costs 10-15% in two measured cells
 /// (docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md).
 inline constexpr std::chrono::milliseconds kTargetDecoderWait{200};
 
