@@ -454,7 +454,7 @@ UD-Q4_K_XL, one process per run, greedy, 32 decode tokens:
 
 | Depth (tokens) | pp f16 | pp q8_0 | pp q8_0/q4_0 | pp q4_0 |
 | ---: | ---: | ---: | ---: | ---: |
-| 2,048 | 2,240 | 2,632 | 2,649 | 2,659 |
+| 2,048 | 2,819 | 2,739 | 2,741 | 2,747 |
 | 32,768 | 2,514 | 2,416 | 2,402 | 2,413 |
 | 131,072 | 1,852 | 1,777 | 1,777 | 1,786 |
 | 200,000 | 1,565 | 1,488 | 1,493 | 1,499 |
@@ -468,20 +468,22 @@ UD-Q4_K_XL, one process per run, greedy, 32 decode tokens:
 
 Medians of two runs per cell, alternating the storage order between passes; the
 logits hashes are identical between the two passes of each storage, so the
-stream is fixed. The passes spread up to 23% on prefill (the 2,048 f16 cell
-read 1,982 and 2,498; all other cells are under 4.6%), so read the prefill
-columns at depth as parity across the four storages and the decode columns as
-the result; the 2,048 f16 median is noisy. On the same stream the q8_0 column
-agrees with the Q8_0 section's table within 1% at every depth, and so does the
-f16 column outside that 2,048 cell.
+stream is fixed. The 2,048 prefill cell is measured hot, reading the second and
+third of three 2,048-token prefills per run (four hot samples per storage,
+spread 0.7% or less), because the cold first pass right after model load reads
+up to ~20% lower; all other cells spread under 4.6% on prefill and under 3.9%
+on decode. Read the prefill columns at depth as parity across the four storages
+and the decode columns as the result. On the same stream the q8_0 column agrees
+with the Q8_0 section's table within 1% at every depth, and so does the f16
+column.
 
 Prefill does not gain from 4-bit rows. It is not the quantization: prefill never
 reaches the K/V bandwidth wall. The flash kernel dequantizes a tile into
 registers and shared memory one step ahead and hides the global loads under the
 previous tile's compute, so f16, with 3.5x the bytes of q4_0, leads the
-quantized storages at 32,768 and beyond (the 2,048 f16 median is the noisy cell
-above). The three quantized storages sit within 0.8% of each other (1,488, 1,493
-and 1,499 at 200,000 tokens) and 4-5% behind f16.
+quantized storages at every depth: 2,819 against 2,739-2,747 at 2,048 (2.5-2.8%
+ahead), and 4-5% ahead at 32,768 and beyond. The three quantized storages
+sit within 0.8% of each other (1,488, 1,493 and 1,499 at 200,000 tokens).
 Rewriting the Q4
 unpack to build both f16 patterns of a byte with one `__byte_perm` and one add
 — proven bit-identical, 24 instructions per 8 values against `q8_h8`'s 36 and
