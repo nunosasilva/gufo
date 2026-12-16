@@ -347,15 +347,17 @@ quoted.
 
 | Depth (tokens) | pp f16 | pp q8_0 | tg f16 (tok/s) | tg q8_0 (tok/s) | tg gain |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2,048 | 2,530 | 2,633 | 47.5 | 48.1 | +1.4% |
+| 2,048 | 2,819 | 2,741 | 47.5 | 48.1 | +1.4% |
 | 32,768 | 2,503 | 2,396 | 37.6 | 40.0 | +6.3% |
 | 131,072 | 1,851 | 1,765 | 24.6 | 30.3 | +23.4% |
 | 200,000 | 1,557 | 1,479 | 19.6 | 26.0 | +33.0% |
 
-Medians of two runs per cell, alternating the dtype order between passes. This
-machine's own spread on the re-measured table was under 3.6% on prefill and
-under 3.5% on decode, except f16 prefill at 2,048 (2,670 and 2,390, 11.1%; its
-median, 2,530, sits below q8_0's); its clocks drift over the 40 minutes a sweep
+Medians of two runs per cell, alternating the dtype order between passes. The
+2,048 prefill cell is measured hot, reading the second and third of three
+2,048-token prefills per run (four hot samples per storage, spread 0.4% or
+less), because the cold first pass right after model load reads up to ~20%
+lower; for the other depths this machine's own spread was under 3.6% on
+prefill and under 3.5% on decode. Its clocks drift over the 40 minutes a sweep
 takes, so differences under a few percent are not resolved.
 
 A second gfx1151 machine (Ryzen AI Max+ 395, 128 GB, `balanced`, reported in
@@ -380,10 +382,9 @@ matters more than the bandwidth one.
 
 Decode is what the storage buys: at 200,000 tokens the eight global-attention
 visits read 6.55 GB of fp16 K/V per token and 3.49 GB quantized, and the
-measured token time falls from 51.1 to 38.4 ms. Prefill pays for it at depth:
-4 to 5% slower with Q8_0 (medians -4.3% at 32,768, -4.6% at 131,072, -5.1% at
-200,000), the dequantize in the tile load; at 2,048 the f16 median's 11%
-spread leaves it below q8_0, so that row is not a gain.
+measured token time falls from 51.1 to 38.4 ms. Prefill pays for it at every
+depth: 3 to 5% slower with Q8_0 (medians -2.8% at 2,048, -4.3% at 32,768, -4.6%
+at 131,072, -5.1% at 200,000), the dequantize in the tile load.
 
 Memory the engine claims (`Engine::session_bytes`, what the runner multiplies
 by `--sessions`), one session:
