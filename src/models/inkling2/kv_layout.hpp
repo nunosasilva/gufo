@@ -92,12 +92,16 @@ static_assert(kKvQ6NibbleOffset == kKvQ8QuantOffset);
 static_assert(kKvQ6HighOffset + kKvHeads * kKvDim / 4 == kKvQ6RowBytes);
 
 /// Bytes of one target K/V row in `dtype`.
-[[nodiscard]] constexpr std::size_t KvRowBytes(KvDtype dtype) noexcept {
-  if (dtype == KvDtype::kQ8_0)
-    return kKvQ8RowBytes;
-  if (dtype == KvDtype::kQ6_0)
-    return kKvQ6RowBytes;
-  return kKvF16RowBytes;
+[[nodiscard]] constexpr std::size_t KvRowBytes(KvDtype dtype) {
+  switch (dtype) {
+    case KvDtype::kF16:
+      return kKvF16RowBytes;
+    case KvDtype::kQ8_0:
+      return kKvQ8RowBytes;
+    case KvDtype::kQ6_0:
+      return kKvQ6RowBytes;
+  }
+  throw std::invalid_argument("unknown KV dtype");
 }
 
 /// The DFlash2 drafter's own context rows always stay f16.
@@ -131,12 +135,16 @@ inline constexpr std::size_t kDraftKvRowBytes = kKvF16RowBytes;
   return kKvQ6HighOffset + head * kKvDim / 4;
 }
 
-[[nodiscard]] constexpr std::string_view KvDtypeName(KvDtype dtype) noexcept {
-  if (dtype == KvDtype::kQ8_0)
-    return "q8_0";
-  if (dtype == KvDtype::kQ6_0)
-    return "q6_0";
-  return "f16";
+[[nodiscard]] constexpr std::string_view KvDtypeName(KvDtype dtype) {
+  switch (dtype) {
+    case KvDtype::kF16:
+      return "f16";
+    case KvDtype::kQ8_0:
+      return "q8_0";
+    case KvDtype::kQ6_0:
+      return "q6_0";
+  }
+  throw std::invalid_argument("unknown KV dtype");
 }
 
 [[nodiscard]] inline KvDtype ParseKvDtype(std::string_view value) {
