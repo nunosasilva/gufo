@@ -224,15 +224,18 @@ public:
   // work units). Returns whether `bytes` can be charged now.
   //
   // A frontier that a disk write still reads in place goes last, and stays
-  // only while the persistence queue makes piece progress and its capture is
-  // younger than `write_wait * kStateWriteHoldSteps`: dropping it would fail
-  // the write. Age is not progress, but progress cannot hold a frontier
-  // forever: past the hold window admission reclaims it even while the queue
-  // progresses, so a saturated queue cannot defer admission without bound; a
-  // queue with no progress for `write_wait` is still reclaimed at
-  // `write_wait`. Admission passes kStateWriteWait, a running request's
-  // decode passes zero and does not wait. `lossless` skips such frontiers
-  // whatever their progress and age, so no write is waited for or dropped.
+  // only while the persistence queue makes piece progress and the oldest
+  // write still reading it was captured less than `write_wait *
+  // kStateWriteHoldSteps` ago: dropping it would fail the write. The anchor
+  // moves forward when an older write finishes, so a churning sequence of
+  // writes can hold a frontier longer than the window from its first capture.
+  // Age is not progress, but progress cannot hold a frontier forever: past
+  // the hold window admission reclaims it even while the queue progresses, so
+  // a saturated queue cannot defer admission without bound; a queue with no
+  // progress for `write_wait` is still reclaimed at `write_wait`. Admission
+  // passes kStateWriteWait, a running request's decode passes zero and does
+  // not wait. `lossless` skips such frontiers whatever their progress and age,
+  // so no write is waited for or dropped.
   [[nodiscard]] bool ReclaimState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
@@ -245,8 +248,10 @@ public:
   // when the conversation returns (40 s at 66K tokens).
   static constexpr std::chrono::milliseconds kStateWriteWait{30000};
   // How many `write_wait` windows a progressing disk write may defer its
-  // frontier's reclaim (10 -> 5 min at kStateWriteWait): progress bounds the
-  // hold, so a saturated queue cannot defer admission without bound.
+  // frontier's reclaim (10 -> 5 min at kStateWriteWait) measured from the
+  // oldest write still reading it: the anchor advances as older writes
+  // finish. Progress bounds the hold, so a saturated queue cannot defer
+  // admission without bound.
   static constexpr std::int64_t kStateWriteHoldSteps = 10;
   // Host memory pressure from other processes (#932). When `sample` leaves
   // MemAvailable short of the host reserve (ext::HostReserveShortfallBytes),

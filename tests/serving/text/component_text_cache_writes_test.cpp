@@ -185,7 +185,7 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
     const auto log = CaptureCacheLog([&] {
       auto runner = std::make_shared<SharedRunner>();
       runner->gate.reset();
-      runner->piece_delay = std::chrono::milliseconds(1);
+      runner->piece_delay = std::chrono::milliseconds(5);
       runner->rows_per_chunk = 64;
       runner->row_backing_bytes = 64 * sizeof(cache::Token);
       ComponentTextCache cache(runner, 2, 1 << 24, disk2, false, 0, false);
