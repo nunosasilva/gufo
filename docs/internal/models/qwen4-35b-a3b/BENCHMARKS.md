@@ -432,7 +432,8 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-Re-measured on `5b58d311` with ROCm 10.2 on December 16, 2026 on this host
+Re-measured on `5b58d311` at `109959fc` with ROCm 10.2 on December 16, 2026 on
+this host
 (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
 UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
 `-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four repetitions;
@@ -445,6 +446,11 @@ three runs); the three logged invocations per storage are the table below.
 | ---: | ---: | ---: | ---: | ---: |
 | 0 | 3,361 ± 18 | 3,244 ± 64 (−3.5%) | 62.0 ± 0.4 | 60.7 ± 1.0 (−2.1%) |
 | 200,000 | 2,709 ± 16 | 2,545 ± 9 (−6.0%) | 56.9 ± 0.7 | 56.1 ± 0.5 (−1.5%) |
+
+This session reads −3.5% at depth 0 and −6.0% at 200,000; the later
+three-storage session (`## Q6_0 K/V cache`, at `cfd8c6df`) reads −4.4% and
+−6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
+same-base sessions, while the 200,000-token figure agrees within 0.1 pp.
 
 The f16 and q8_0 prefill columns are both 4–8% lower than the `adb90a36`
 re-measure (taken on ROCm 10.1), while decode is 0.3–3.6% higher; the
@@ -462,7 +468,7 @@ step reads, so any loss stays small beside the prefill cost. In the prefill
 column the sign is separated at both depths: shallow q8_0 runs read 3,185–3,300
 tok/s against f16's 3,337–3,378 (mean −3.5%), and the 200,000-token q8_0 runs
 read 2,533–2,555 against f16's 2,686–2,720 (mean −6.0%), so quote the deep
-magnitude as −5 to −7%. Two things cost this, and their sizes differ with
+magnitude as −6 to −7%. Two things cost this, and their sizes differ with
 depth. At a wide batch the f16 run keeps the fused `AttentionF16Gemm`
 (projection, norm and RoPE in one WMMA launch) and q8_0 takes `Dense + PrepareAttention`, because that epilogue cannot quantize in place: a roughly
 constant per-token cost, which the shallow cell's lower q8_0 mean is consistent
@@ -568,11 +574,14 @@ storage are the table below.
 Percentages are against the same session's f16 mean. Against q8_0 directly,
 q6_0's prefill is 0.56% lower at depth 0 and 0.66% lower at 200,000, and its
 decode is 0.27% and 0.37% higher; the four-run ranges overlap in every cell.
+The earlier q8_0-only session reads −3.5% at depth 0 and −6.0% at 200,000; with
+this session's −4.4%/−5.0% (q8_0/q6_0) at depth 0 and −6.1%/−6.7% at 200,000,
+the quantized prefill cost across both same-base sessions spans 3.5–6.7%.
 So **q6_0 matches q8_0 in speed on this model**: its 23.5% smaller rows buy no
 measurable speedup, because decode is bounded by the resident weights and the
 indexer's tile cap rather than K/V bandwidth, and prefill takes the same split
 `Dense + PrepareAttention` route as q8_0. Against f16 both quantized storages
-cost 4–7% prefill and 1–2% decode. Q6_0 is a capacity option only: 19% less
+cost 3.5–6.7% prefill and 1–2% decode. Q6_0 is a capacity option only: 19% less
 state per token (10.8 against 13.3 KiB, 1.555 against 2.034 GiB of K/V at
 200,704), at 1.23× q8_0's mean KL (QUALITY.md).
 

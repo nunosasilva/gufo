@@ -589,21 +589,24 @@ The runs used the shared Q8_0 MTP sidecar and the incoai Q4_K_M DFlash2 drafter 
 
 Paired in each leg, whole Swift minus stripped Swift was +2.2% and +1.7% of prefill at 4,096 tokens, +0.46 and +0.48 ms/token in AR, +0.08 and +0.15 in MTP and +0.16 and +0.23 in DFlash2. At 512 tokens the two legs disagreed in sign (−3.9% and +0.9%). Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes.
 
-## Q8_0 K/V cache (December 2026)
+## K/V cache storage (December 2026)
 
-`--kv-dtype q8_0` is the shared qwen4exp engine's Q8_0 K/V storage
-(`src/families/qwen/qwen4exp_engine/kv_layout.hpp`), opt-in while f16 stays the
-default. It covers the trunk's full-attention layers' persistent rows (12
-layers here, 2 KV heads 256 wide): `[16 fp16 scales][512 int8]` per 512-value
-row, 544 B against 1,024 B, 11.25 KiB less per token. The predictor's rows and
-the indexer's pools stay f16; the two storages cannot share checkpoints. This is
-where the [model page](../../../models/qwen3.8-flash-next.md)'s 27.5 and 16.3
-KiB per token differ.
+`--kv-dtype q8_0` or `q6_0` selects the shared qwen4exp engine's quantized
+K/V storage (`src/families/qwen/qwen4exp_engine/kv_layout.hpp`), opt-in while
+f16 stays the default. It covers the trunk's full-attention layers' persistent
+rows (12 layers here, 2 KV heads 256 wide): a 512-value row is 1,024 B as f16,
+544 B as Q8_0 (`[16 fp16 scales][512 int8]`) and 416 B as Q6_0 (`[16 fp16
+scales][256 nibble bytes][128 high-bit bytes]`). Per token that saves 11.25
+KiB as q8_0 and 14.25 KiB as q6_0, which is where the [model
+page](../../../models/qwen3.8-flash-next.md)'s 27.5, 16.3 and 13.3 KiB per
+token differ. The predictor's rows and the indexer's pools stay f16; the three
+storages cannot share checkpoints.
 
 Quality, speed and the guards are the engine's and are measured on
-[Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache): 96.63% next-token
-agreement over a 1,158-token prompt at mean full-vocabulary KL 9.86e-3 on the
-`5b58d311` probe, prefill 3.5% slower at depth 0 and 6.0% at 200,000 tokens,
-and decode 1.5-2.1% lower in the mean with near-touching run ranges
+[Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache) and its
+[Q6_0 section](../qwen4-35b-a3b/QUALITY.md#q6_0-kv-cache): on the batch-1
+`5b58d311` probe Q8_0 agrees with f16 on 96.37% of next tokens at mean
+full-vocabulary KL 9.54e-3 and Q6_0 on 95.85% at 1.18e-2; across the two
+same-base sessions prefill is 3.5–6.7% slower and decode 1–2% lower
 ([benchmarks](../qwen4-35b-a3b/BENCHMARKS.md#q8_0-kv-cache)). No separate
 Flash-Next probe or benchmark has been run.

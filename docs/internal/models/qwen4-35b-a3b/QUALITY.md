@@ -278,18 +278,21 @@ current base is `5b58d311`; the upstream commits since `adb90a36` include three
 touching `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
 `src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (#2058, #2067
 and #2070; none touches `tools/ci/kernel-resources.json`), so the pair was
-taken again on the new base. Both trees were built by the same compiler and
-flags (ROCm 10.2): `origin/main` at `5b58d311` has no `--kv-dtype` option (f16
-is its only storage), while this head at the same base passes `--kv-dtype f16`
-explicitly. The probe dump over the 1,158-token prompt fixture
+taken again on the new base, at `a06a6023`. Both trees were built by the same
+compiler and flags (ROCm 10.2): `origin/main` at `5b58d311` has no `--kv-dtype`
+option (f16 is its only storage), while the branch at `a06a6023` passes
+`--kv-dtype f16` explicitly. The probe dump over the 1,158-token prompt fixture
 (`docs/models/qwen4-35b-a3b.md` at `8a210c8d`, sha256 `764c71d9…`; the current
 page's expanded paragraph tokenizes to 1,186; full 248,320-token vocabulary,
 batch 512) is byte-identical:
 
 ```
 origin/main 5b58d311  sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
-this head             sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
+branch a06a6023       sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
 ```
+
+The Q6_0 commits after `a06a6023` (`ceea76ed`, `d88a9bd7`, `cfd8c6df`) touch
+kernel files, so a re-take of the pair at the tip is due on the next rebase.
 
 On `adb90a36`, greedy server responses at one and eight concurrent requests
 also matched byte for byte, token logprobs included, while the batched decode
@@ -370,7 +373,8 @@ qwen4exp/kv_storage_test.cpp` decodes the Q8_0 rows on the host from
 `WmmaCausalAttention` to agree with the f16 kernels over that shadow cache
 **bit for bit** (24 and 16 query heads, dense and block-sparse, dense and
 masked), checks every non-zero block against full scale and half a step of its
-scale, and checks that a decode-requantize is a fixed point.
+scale, and checks that a decode-requantize keeps every code, moves each scale
+by at most one f16 ulp, and is byte-identical on a second requantize.
 
 ## Q6_0 K/V cache
 

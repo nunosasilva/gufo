@@ -49,7 +49,7 @@ reserves the configured capacity when it starts. `--kv-dtype q8_0` or
 `--kv-dtype q6_0` stores the ten full-attention layers' K/V rows as Q8_0 or
 Q6_0 instead, taking 13.3 or 10.8 KiB per token; the predictor's own rows and
 the indexer's pools stay f16. They are memory trades rather than speedups:
-prompt processing is 4–7% slower with Q8_0 or Q6_0 and decode changes little.
+prompt processing is 3.5–6.7% slower with Q8_0 or Q6_0 and decode changes little.
 The three storages cannot share checkpoints. As of December 2026, on a 1,158-token prompt
 (batch 1) Q8_0 chooses the default storage's next token 96.37% of the time and
 Q6_0 95.85%.
