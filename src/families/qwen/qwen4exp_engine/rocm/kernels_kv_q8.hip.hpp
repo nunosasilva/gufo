@@ -1,10 +1,12 @@
 // Q8_0 K/V row helpers (kv_layout.hpp), shared by the attention kernels.
 // A row is [scales][quants]: one fp16 scale per 32 values, then the int8
 // values. The writer divides by the scale it stores, so a value reads back as
-// exactly `q * d` and requantizing unchanged values is a fixed point. Readers
-// produce the same fp16 registers the f16 path loads, so no arithmetic, order
-// or reduction changes: `if constexpr (kQ8)` keeps the f16 instruction stream
-// the one this engine already ran.
+// f16(q * d); a requantize returns the same codes and a scale within one f16
+// ulp (127 * d rounds when read back, so the requantize map is idempotent
+// after one pass, not a strict fixed point). Readers produce the same fp16
+// registers the f16 path loads, so no arithmetic, order or reduction changes:
+// the KvDtype templates keep the f16 instruction stream the one this engine
+// already ran.
 #pragma once
 
 #include <cstdint>
@@ -79,8 +81,11 @@ __device__ __forceinline__ std::int8_t KvQ8QuantizeLane(float value,
     return 0;
   }
   // The scale lands in an fp16 slot, and the writer divides by that rounded
-  // value: a requantize of q * d returns q, so repeated writes converge. The
-  // reader multiplies in f16, so 127 * d must stay finite: clamp to
+  // value: a requantize of q * d returns q, and the scale moves by at most
+  // one f16 ulp once (f16(127 * d) / 127 need not round back to d, and the
+  // map is idempotent after one pass; the codes never move because
+  // 127 * 2^-10 < 0.13, well below half a step). The reader multiplies in f16,
+  // so 127 * d must stay finite: clamp to
   // kKvQ8MaxScale, or a wide block would store a scale whose product overflows
   // and decode as NaN where the f16 path stays finite. Clamp the quotient, not
   // the rounded scale: above ~8.3e6 the quotient itself is past f16's range, so

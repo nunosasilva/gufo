@@ -11,8 +11,11 @@
 //    bytes [0, 32), the codes immediately after them, every block whose values
 //    are not all zero must quantize its largest magnitude to the full code,
 //    every scale must be finite and non-negative, and a dequantize-then-
-//    requantize of the stored values must return the same bytes (the writer
-//    divides by the scale it keeps, so the round trip is a fixed point).
+//    requantize of the stored values must keep every code and move the scale
+//    by at most one f16 ulp, with a second requantize byte-identical (the
+//    writer divides by the stored scale, but max_code * d rounds when read
+//    back, so the round trip is idempotent after one pass, not a strict fixed
+//    point).
 //
 // 2. Readers dequantize exactly as documented. This phase builds one synthetic
 //    cache, encodes it to Q8_0 or Q6_0 rows, and decodes those rows into an f16
@@ -212,7 +215,7 @@ std::vector<__half> ToHalfRow(const std::vector<float>& values) {
 // Phase 1: the row format StoreKv writes.
 // ---------------------------------------------------------------------------
 void RowFormat(qfn::KvDtype dtype) {
-  constexpr std::size_t kRows = 7;
+  constexpr std::size_t kRows = 8;
   // Rows, by the regime each one's first block exercises:
   constexpr std::size_t kZeroRow = 1;   // an all-zero block: scale 0
   constexpr std::size_t kFullRow = 2;   // an in-range block: |code| reaches max
@@ -223,6 +226,9 @@ void RowFormat(qfn::KvDtype dtype) {
   constexpr std::size_t kWideRow = 5;
   // A non-finite block: the only case that still stores a zero scale.
   constexpr std::size_t kFallbackRow = 4;
+  // One value whose stored scale moves by one f16 ulp on the first requantize:
+  // max_code * d is not exactly representable in f16 for these scales.
+  constexpr std::size_t kRequantRow = 7;
   const bool q8 = dtype == qfn::KvDtype::kQ8_0;
   const int max_code = q8 ? 127 : 31;
   const float max_scale = q8 ? qfn::kKvQ8MaxScale : qfn::kKvQ6MaxScale;
@@ -243,7 +249,10 @@ void RowFormat(qfn::KvDtype dtype) {
   std::fill(values.begin() + kFallbackRow * kKvWidth,
             values.begin() + (kFallbackRow + 1) * kKvWidth,
             std::numeric_limits<float>::infinity());
-  std::vector<std::uint32_t> positions = {0, 1, 2, 3, 4, 5, 6};
+  std::fill(values.begin() + kRequantRow * kKvWidth,
+            values.begin() + (kRequantRow + 1) * kKvWidth, 0.0F);
+  values[kRequantRow * kKvWidth] = q8 ? 134.9375F : 32.453125F;
+  std::vector<std::uint32_t> positions = {0, 1, 2, 3, 4, 5, 6, 7};
 
   DeviceBuffer<float> src(values.size());
   DeviceBuffer<std::uint32_t> pos(positions.size());
@@ -314,8 +323,11 @@ void RowFormat(qfn::KvDtype dtype) {
                 "a stored value exceeds half a step of its scale");
       }
     }
-    // A dequantize-then-requantize returns the same bytes: the writer divided
-    // by the scale it kept, so the round trip is a fixed point.
+    // A dequantize-then-requantize keeps every code and moves each scale by
+    // at most one f16 ulp: d = f16(amax / max_code), while a requantize
+    // computes f16(f16(max_code * d) / max_code), which need not round back
+    // to d. The map is idempotent after one pass, so a second requantize is
+    // byte-identical.
     std::vector<float> again(kKvWidth);
     for (std::uint32_t i = 0; i < kKvWidth; ++i)
       again[i] = __half2float(decoded[i]);
@@ -333,8 +345,42 @@ void RowFormat(qfn::KvDtype dtype) {
     CheckHip(hipMemcpy(requant.data(), recache.get(), row_bytes,
                        hipMemcpyDeviceToHost),
              "download requantized");
-    Require(std::memcmp(requant.data(), row.data(), row_bytes) == 0,
-            "requantizing a decoded row changed it");
+    const auto* requant_scales =
+        reinterpret_cast<const __half*>(requant.data());
+    bool moved = false;
+    for (std::uint32_t b = 0; b < kKvWidth / group; ++b) {
+      for (std::uint32_t i = 0; i < group; ++i)
+        Require(SignedCode(row, dtype, b * group + i) ==
+                    SignedCode(requant, dtype, b * group + i),
+                "requantizing a decoded row changed a code");
+      std::uint16_t a = 0;
+      std::uint16_t c = 0;
+      std::memcpy(&a, scales + b, sizeof(a));
+      std::memcpy(&c, requant_scales + b, sizeof(c));
+      const int ulps = std::abs(static_cast<int>(a) - static_cast<int>(c));
+      Require(ulps <= 1,
+              "requantizing a decoded row moved the scale more than one ulp");
+      if (ulps == 1)
+        moved = true;
+    }
+    if (r == kRequantRow)
+      Require(moved, "the requantize probe row did not move its scale");
+    std::vector<float> again2(kKvWidth);
+    const std::vector<__half> decoded2 = DecodeRow(requant, dtype);
+    for (std::uint32_t i = 0; i < kKvWidth; ++i)
+      again2[i] = __half2float(decoded2[i]);
+    Upload(&resrc, again2);
+    CheckHip(hipMemcpy(repos.get(), &zero, sizeof(zero), hipMemcpyHostToDevice),
+             "position");
+    q::StoreKv(resrc.get(), recache.get(), 1, kKvWidth, repos.get(), nullptr,
+               static_cast<int>(dtype));
+    CheckHip(hipDeviceSynchronize(), "StoreKv twice requantized");
+    std::vector<std::uint8_t> twice(row_bytes);
+    CheckHip(hipMemcpy(twice.data(), recache.get(), row_bytes,
+                       hipMemcpyDeviceToHost),
+             "download twice-requantized");
+    Require(std::memcmp(twice.data(), requant.data(), row_bytes) == 0,
+            "a second requantize changed the row");
   }
   if (g_verbose)
     std::printf("row format (%s): %zu rows, worst |error| %.6f\n",
@@ -1099,6 +1145,11 @@ void GuardChecks() {
     const q::AttentionBatchTable table{nullptr, nullptr};
     q::AttentionBatch(nullptr, nullptr, 0, nullptr, nullptr, 1, 1, 24, 2, kDim,
                       kRatio, nullptr, nullptr, 0, 0, table, 3, nullptr);
+  });
+  Refuses("WmmaCausalAttention unknown storage", [] {
+    q::WmmaCausalAttention(nullptr, nullptr, nullptr, nullptr, nullptr, 0,
+                           nullptr, 0, 0, 24, kKvHeads, kDim, kRatio, nullptr,
+                           false, 3);
   });
   Refuses("RerotateKeys unknown storage", [] {
     qfn::YarnRope off;

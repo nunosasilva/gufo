@@ -3,9 +3,11 @@
 // values, then 4 low bits per value packed two per nibble byte (even value in
 // the low nibble, odd value in the high nibble), then the two high bits per
 // value packed four per byte (value v at bits 2 * (v & 3)). A value is
-// `q * d` through a single f16 rounding, with q the sign-extended 6-bit code;
-// the writer divides by the stored scale, so requantizing unchanged values is
-// a fixed point. Readers produce the same fp16 registers the f16 path loads.
+// `q * d` through a single f16 rounding, with q the sign-extended 6-bit code.
+// The writer divides by the stored scale, so a requantize returns the same
+// codes and a scale within one f16 ulp (31 * d rounds when read back, so the
+// requantize map is idempotent after one pass, not a strict fixed point).
+// Readers produce the same fp16 registers the f16 path loads.
 #pragma once
 
 #include <cstdint>

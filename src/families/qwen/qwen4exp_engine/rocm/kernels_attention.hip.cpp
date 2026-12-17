@@ -2100,6 +2100,7 @@ bool WmmaCausalAttention(const float* q, const float* gate, const void* k_cache,
                          std::uint32_t heads, std::uint32_t kv_heads,
                          std::uint32_t d, std::uint32_t ratio,
                          hipStream_t stream, bool last_only, int kv_dtype) {
+  CheckKvDtype(kv_dtype);
   if (WmmaCausalAttentionContextLimit(heads, kv_heads, d, ratio) == 0 ||
       n_tokens == 0) {
     return false;
