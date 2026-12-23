@@ -177,14 +177,14 @@ int SignedCode(const std::vector<std::uint8_t>& row, qfn::KvDtype dtype,
 /// with 512 int8 codes; Q6_0 follows with 256 nibble bytes (low nibble for
 /// even values, high nibble for odd) and 128 high-bit bytes (value v at bits
 /// 2 * (v & 3)). A value is `q * d` through one f16 rounding.
-std::vector<__half> DecodeRow(const std::vector<std::uint8_t>& row,
-                              qfn::KvDtype dtype) {
-  std::vector<__half> out(kKvWidth);
+std::vector<__half> DecodeRowWidth(const std::vector<std::uint8_t>& row,
+                                   qfn::KvDtype dtype, std::uint32_t kv_width) {
+  std::vector<__half> out(kv_width);
   const auto* scales = reinterpret_cast<const __half*>(row.data());
-  const std::size_t scales_bytes = qfn::KvScaleBytes(kKvWidth);
+  const std::size_t scales_bytes = qfn::KvScaleBytes(kv_width);
   if (dtype == qfn::KvDtype::kQ8_0) {
     const std::uint8_t* codes = row.data() + scales_bytes;
-    for (std::uint32_t i = 0; i < kKvWidth; ++i) {
+    for (std::uint32_t i = 0; i < kv_width; ++i) {
       out[i] = __float2half_rn(
           static_cast<float>(static_cast<std::int8_t>(codes[i])) *
           __half2float(scales[i / qfn::kKvQ8Group]));
@@ -192,8 +192,8 @@ std::vector<__half> DecodeRow(const std::vector<std::uint8_t>& row,
     return out;
   }
   const std::uint8_t* low = row.data() + scales_bytes;
-  const std::uint8_t* high = low + kKvWidth / 2;
-  for (std::uint32_t i = 0; i < kKvWidth; ++i) {
+  const std::uint8_t* high = low + kv_width / 2;
+  for (std::uint32_t i = 0; i < kv_width; ++i) {
     const std::uint32_t low_nibble = (low[i >> 1] >> ((i & 1U) * 4U)) & 0xFU;
     const std::uint32_t high_bits = (high[i >> 2] >> ((i & 3U) * 2U)) & 0x3U;
     const int code = static_cast<int>(low_nibble | (high_bits << 4));
@@ -202,6 +202,11 @@ std::vector<__half> DecodeRow(const std::vector<std::uint8_t>& row,
                              __half2float(scales[i / qfn::kKvQ6Group]));
   }
   return out;
+}
+
+std::vector<__half> DecodeRow(const std::vector<std::uint8_t>& row,
+                              qfn::KvDtype dtype) {
+  return DecodeRowWidth(row, dtype, kKvWidth);
 }
 
 std::vector<__half> ToHalfRow(const std::vector<float>& values) {
@@ -622,6 +627,105 @@ void PrefillReader(std::uint32_t heads, qfn::KvDtype dtype) {
       std::printf("%s prefill reader: %u heads, %s, %zu values bit-identical\n",
                   name.c_str(), heads, masked ? "masked" : "dense",
                   from_quant.size());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c: the TP=2 rank geometry (12 query heads, one KV head), whose rows
+// are 256 values wide: the kernels must address the narrower row without the
+// full 512-value width.
+// ---------------------------------------------------------------------------
+void RankReader(qfn::KvDtype dtype) {
+  constexpr std::uint32_t kRankHeads = 12;
+  constexpr std::uint32_t kRankKvHeads = 1;
+  constexpr std::uint32_t kRankKvWidth = kRankKvHeads * kDim;
+  constexpr std::uint32_t kRows = 128;
+  constexpr std::uint32_t kTokens = 20;
+  const std::uint32_t q_width = kRankHeads * kDim;
+  const int dtype_int = static_cast<int>(dtype);
+  const std::size_t quant_bytes = qfn::KvRowBytes(kRankKvWidth, dtype);
+  std::vector<float> kvals =
+      MakeValues(std::size_t{kRows} * kRankKvWidth, 0x51ed270bU, 1.5F);
+  std::vector<float> vvals =
+      MakeValues(std::size_t{kRows} * kRankKvWidth, 0xb5297a4dU, 0.625F);
+  std::fill(kvals.begin(), kvals.begin() + kRankKvWidth, 0.0F);
+  std::fill(vvals.begin(), vvals.begin() + kRankKvWidth, 0.0F);
+  DeviceBuffer<__half> k_q(kRows * quant_bytes / 2 + 8);
+  DeviceBuffer<__half> v_q(kRows * quant_bytes / 2 + 8);
+  std::vector<std::uint32_t> positions(kRows);
+  for (std::uint32_t r = 0; r < kRows; ++r)
+    positions[r] = r;
+  DeviceBuffer<std::uint32_t> pos(kRows);
+  Upload(&pos, positions);
+  const auto store = [&](const std::vector<float>& values, __half* quant) {
+    DeviceBuffer<float> src(values.size());
+    Upload(&src, values);
+    q::StoreKv(src.get(), quant, kRows, kRankKvWidth, pos.get(), nullptr,
+               dtype_int);
+  };
+  store(kvals, k_q.get());
+  store(vvals, v_q.get());
+  std::vector<__half> shadow_k(kRows * kRankKvWidth);
+  std::vector<__half> shadow_v(kRows * kRankKvWidth);
+  std::vector<std::uint8_t> rows(kRows * quant_bytes);
+  for (int plane = 0; plane < 2; ++plane) {
+    CheckHip(hipMemcpy(rows.data(), plane == 0 ? k_q.get() : v_q.get(),
+                       rows.size(), hipMemcpyDeviceToHost),
+             "download rank plane");
+    auto& shadow = plane == 0 ? shadow_k : shadow_v;
+    for (std::uint32_t r = 0; r < kRows; ++r) {
+      const std::vector<std::uint8_t> row(rows.begin() + r * quant_bytes,
+                                          rows.begin() + (r + 1) * quant_bytes);
+      const auto decoded = DecodeRowWidth(row, dtype, kRankKvWidth);
+      std::memcpy(&shadow[std::size_t{r} * kRankKvWidth], decoded.data(),
+                  kRankKvWidth * sizeof(__half));
+    }
+  }
+  DeviceBuffer<__half> k_shadow(shadow_k.size());
+  DeviceBuffer<__half> v_shadow(shadow_v.size());
+  Upload(&k_shadow, shadow_k);
+  Upload(&v_shadow, shadow_v);
+  std::vector<float> qv =
+      MakeValues(std::size_t{kTokens} * q_width, 0x7f4a7c15U, 1.0F);
+  std::vector<float> gates(qv.size());
+  for (std::size_t i = 0; i < gates.size(); ++i)
+    gates[i] = 0.5F + 0.25F * std::sin(static_cast<float>(i));
+  DeviceBuffer<float> qb(qv.size());
+  DeviceBuffer<float> gb(gates.size());
+  Upload(&qb, qv);
+  Upload(&gb, gates);
+  const std::uint32_t mask_words = (kRows / kRatio + 31) / 32;
+  std::vector<std::uint32_t> mask(std::size_t{kTokens} * mask_words, 0);
+  for (std::uint32_t t = 0; t < kTokens; ++t)
+    for (std::uint32_t b = 0; b < (t + 1) / kRatio; ++b)
+      mask[std::size_t{t} * mask_words + b / 32] |= 1U << (b % 32);
+  DeviceBuffer<std::uint32_t> maskb(mask.size());
+  Upload(&maskb, mask);
+  const auto run = [&](const __half* k, const __half* v, int run_dtype,
+                       bool masked) {
+    DeviceBuffer<float> out(std::size_t{kTokens} * q_width);
+    const bool ok = q::WmmaCausalAttention(
+        qb.get(), gb.get(), k, v, masked ? maskb.get() : nullptr,
+        masked ? mask_words : 0, out.get(), kTokens, 0, kRankHeads,
+        kRankKvHeads, kDim, kRatio, nullptr, false, run_dtype);
+    Require(ok, "tp-rank WmmaCausalAttention rejected the rank geometry");
+    CheckHip(hipDeviceSynchronize(), "tp-rank WmmaCausalAttention");
+    return Download(out, std::size_t{kTokens} * q_width);
+  };
+  for (const bool masked : {false, true}) {
+    const auto from_quant = run(k_q.get(), v_q.get(), dtype_int, masked);
+    const auto from_shadow = run(k_shadow.get(), v_shadow.get(), 0, masked);
+    for (std::size_t i = 0; i < from_quant.size(); ++i)
+      Require(std::memcmp(&from_quant[i], &from_shadow[i], sizeof(float)) == 0,
+              "the " + Name(dtype) +
+                  " TP-rank prefill reader disagrees with the documented "
+                  "decode");
+    if (g_verbose)
+      std::printf(
+          "%s rank prefill reader: %u heads, %u KV head, %s, %zu values "
+          "bit-identical\n",
+          Name(dtype).c_str(), kRankHeads, kRankKvHeads,
+          masked ? "masked" : "dense", from_quant.size());
   }
 }
 
@@ -1215,6 +1319,11 @@ int main(int argc, char** argv) {
     }
     std::printf(
         "PASS prefill reader: q8_0 and q6_0 equal the documented f16 "
+        "decode bit for bit\n");
+    for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
+      RankReader(dtype);
+    std::printf(
+        "PASS TP-rank prefill reader: q8_0 and q6_0 equal the documented f16 "
         "decode bit for bit\n");
     for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
       Writers(dtype);
