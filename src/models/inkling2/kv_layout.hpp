@@ -45,6 +45,10 @@ inline constexpr std::size_t kKvF16RowBytes = kKvWidth * sizeof(std::uint16_t);
 /// Byte of the first quant inside a Q8_0 row (after the 32 fp16 scales).
 inline constexpr std::size_t kKvQ8QuantOffset = kKvQ8Blocks * 2;
 inline constexpr std::size_t kKvQ8RowBytes = kKvQ8QuantOffset + kKvWidth;
+/// Largest Q8_0 block scale the readers can multiply by 127 in fp16 without
+/// overflowing: 127 * 515.5 = 65468.5 <= 65504; the next fp16 scale, 516,
+/// overflows (127 * 516 = 65532). Writers clamp the quotient before rounding.
+inline constexpr float kKvQ8MaxScale = 515.5F;
 
 static_assert(kKvQ8RowBytes == 1088);
 static_assert(kKvF16RowBytes == 2048);
@@ -75,7 +79,7 @@ inline constexpr std::size_t kDraftKvRowBytes = kKvF16RowBytes;
 }
 
 [[nodiscard]] inline KvDtype ParseKvDtype(std::string_view value) {
-  if (value.empty() || value == "f16")
+  if (value == "f16")
     return KvDtype::kF16;
   if (value == "q8_0")
     return KvDtype::kQ8_0;

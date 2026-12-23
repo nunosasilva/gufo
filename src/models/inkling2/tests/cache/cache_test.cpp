@@ -275,8 +275,14 @@ int main(int argc, char** argv) {
       chunks_only = true;
     else if (k == "--draft")
       draft = next();
-    else if (k == "--kv-dtype")
-      kv_dtype = i2::ParseKvDtype(next());
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = i2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    }
   }
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,

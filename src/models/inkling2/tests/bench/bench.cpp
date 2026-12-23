@@ -57,9 +57,14 @@ int main(int argc, char** argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
-    else if (k == "--kv-dtype")
-      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else if (k == "--text")
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else if (k == "--text")
       text = next();
     else if (k == "--ids")
       ids_in = next();

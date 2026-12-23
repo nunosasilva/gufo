@@ -94,9 +94,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "bad --lora-scale %s\n", v.c_str());
         return 2;
       }
-    } else if (k == "--kv-dtype")
-      a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else if (k == "--ctx")
+    } else if (k == "--kv-dtype") {
+      try {
+        a.kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else if (k == "--ctx")
       a.ctx =
           static_cast<std::uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
     else {

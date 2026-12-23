@@ -1,6 +1,7 @@
 // GPU test of the Q8_0 K/V cache storage against fp16.
 //
 //   inkling2_kv_dtype_test --model GGUF --ids ids.bin [--n N] [--decode K]
+//                          [--bytes-only]
 //
 // 1. Qualifies the persistent K/V rows a Q8_0 session stores: every 32-value
 //    block whose values are not all zero must quantize its largest value to
@@ -188,7 +189,7 @@ int main(int argc, char** argv) {
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_kv_dtype_test --model GGUF --ids ids.bin "
-                 "[--n N] [--decode K]\n");
+                 "[--n N] [--decode K] [--bytes-only]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);
@@ -203,7 +204,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::span<const std::int32_t> prompt(ids.data(), n);
-  const std::size_t sample_every = n / kSamplePositions;
+  const std::size_t sample_every =
+      std::max<std::size_t>(1, n / kSamplePositions);
 
   gufo::core::GgufOpenOptions open;
   open.allow_unsized_tensors = true;

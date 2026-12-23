@@ -294,8 +294,8 @@ void ShortPassesFollowTheirContext() {
   deep.Observe(4096, 8192);
   assert(groups(512, 0, deep) == 1);
   assert(groups(512, 76000, deep) == 2);
-  // Past a unit the token rule applies: 513 tokens take about 1 s, five
-  // target waits, but two units.
+  // Past a unit the token rule applies: 513 tokens take about 1 s, more than
+  // five 200 ms waits, but two units.
   assert(groups(513, 76000, deep) == 2);
 }
 
@@ -364,7 +364,7 @@ void ProfiledPassesSplitByLayers() {
       Prefill(policy.Next({.prefilling = budget, .decoding = decoding}, slow))
           .layer_groups == 1);
   // Past it, a slow pass gets at most one group per unit: 513 tokens take
-  // about 1 s, five target waits, but two units.
+  // about 1 s, more than five 200 ms waits, but two units.
   const std::vector<PrefillingRequest> past_budget{{.remaining_tokens = 513}};
   assert(Prefill(policy.Next({.prefilling = past_budget, .decoding = decoding},
                              slow))

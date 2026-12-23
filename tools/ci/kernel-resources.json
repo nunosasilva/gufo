@@ -447,19 +447,19 @@
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
    "max_scratch": 36
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb0EEEvNS3_6PfArgsE": {
    "max_scratch": 20
   },
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
    "max_scratch": 12
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb0EEEvNS3_6PfArgsE": {
    "max_scratch": 20
   },
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb1EEEvNS3_6PfArgsE": {
    "max_scratch": 12
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_12ia16attn_decode_rowsILi4ELi4EEEvNS2_8AttnArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_12ia16attn_decode_rowsILi4ELi4ELb0EEEvNS2_8AttnArgsE": {
    "max_scratch": 44
   },
   "_ZN4gufo6models8qwen4exp4rocm12_GLOBAL__N_117RouterBatchKernelILNS2_10WeightTypeE0ELj2EEEvPKvPKfPfjjPiSA_jjjPNS3_16RouterBatchStateESB_SB_": {

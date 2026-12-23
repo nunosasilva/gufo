@@ -115,11 +115,13 @@ AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
 GB/s write (`tools/bench/gfx1151_peak.hip`)
 (the earlier rows in this file were recorded on the 128 GB variant).
 
-The branch is now rebased onto `5b58d311` (ROCm `/opt/rocm/core-10.2`,
-December 16, 2026); the gates in this section were re-run there (contract,
-chunk invariance, verification, drafter), and the f16 oracle dumps at 512
-positions are byte-identical to upstream's. The December 5, `1f7792ba` quality
-tables below were not re-run on `adb90a36` or `5b58d311`; the current-base
+The branch is now rebased onto `f03b85cd` (ROCm 10.2, December 23, 2026; the
+earlier `5b58d311` qualification was December 16, 2026); the gates in this
+section were re-run there (contract, chunk invariance, verification, drafter,
+kv_dtype), and the f16 oracle dumps at 512 positions are byte-identical to an
+upstream `f03b85cd` build in both prefill and `--single` modes
+(`7c1dd1e3…` / `a5f96f9b…`). The December 5, `1f7792ba` quality tables below
+were not re-run on `adb90a36`, `5b58d311` or `f03b85cd`; the current-base
 `inkling2_kv_dtype_test` runs on `ids.bin` read 488/512 (95.31%) top-1 at 512
 positions (KL mean 5.506e-3, max 1.110e-2; greedy 12/64) and 1,988/2,048
 (97.07%) at 2,048 positions (KL mean 4.746e-3, max 1.546e-2; greedy 64/64).
@@ -130,7 +132,7 @@ Every guarantee in the table above holds **bit for bit in either storage**:
 the layered prefills and the six in-pass checkpoints with `max |dlogit|
 0.000e+00`, and `inkling2_bench --spec 2,3,4,5 --kv-dtype q8_0` reports
 `mismatched 0` (verification rows equal one-token decodes, greedy and sampled;
-re-run on `5b58d311` at 64 and 4,096 tokens).
+re-run on `5b58d311` and `f03b85cd` at 64 and 4,096 tokens).
 Quantization happens on write and every reader dequantizes into the fp16
 registers the fp16 path loads, so no attention, softmax or reduction order
 changes; only the stored values are rounded. `inkling2_kv_contract_test` proves
@@ -207,7 +209,7 @@ depth-dependent.
 
 ### DFlash2 and the functional suites
 
-On `5b58d311` (ROCm 10.2, December 16, 2026),
+On `5b58d311` and `f03b85cd` (ROCm 10.2, December 16 and 23, 2026),
 `inkling2_spec_test --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` passes with
 `--kv-dtype q8_0` exactly as with fp16: 49 and 71 verification rows
 (2 and 64 rows per step) with 0 mismatches, a 48-row batched decode and a
@@ -273,7 +275,7 @@ Bottom line: the storage is qualified mechanically (bit-exact where the engine
 promises exactness, self-consistent restores, all cache suites), and its
 quality cost is a few 1e-3 nats of KL that surfaces as longer reasoning and a
 greedy split around 2,000 tokens of history. That is the trade against 47%
-less state and 26-33% faster decode at depth, which is why `q8_0` is the
+less state and 23-33% faster decode at 131,000-200,000 tokens, which is why `q8_0` is the
 default and `--kv-dtype f16` the opt-out.
 
 ## Functional suites

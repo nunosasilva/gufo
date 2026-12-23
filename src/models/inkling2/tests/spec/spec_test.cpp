@@ -78,9 +78,14 @@ int main(int argc, char** argv) {
       tokens = std::atoi(next().c_str());
     else if (k == "--min-acceptance")
       min_acceptance = std::atof(next().c_str());
-    else if (k == "--kv-dtype")
-      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
-    else {
+    else if (k == "--kv-dtype") {
+      try {
+        kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "--kv-dtype: %s\n", e.what());
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown option %s\n", k.c_str());
       return 2;
     }

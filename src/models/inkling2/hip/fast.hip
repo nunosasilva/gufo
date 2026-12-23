@@ -1613,12 +1613,15 @@ __device__ __forceinline__ const uint8_t* q8_row(const void* base, int row) {
 __device__ __forceinline__ __half q8_scale(float amax) {
   if (__builtin_isnan(amax) || __builtin_isinf(amax))
     return __float2half(0.0f);
-  // amax * (1/127) overflows f16 above amax ~8.3e6; the clamp keeps the scale
-  // finite so the reader's product cannot become NaN. It also keeps the
-  // product an f32 value: without a consumer the compiler contracts the
-  // multiply into the half conversion (two roundings), which moves a block's
-  // stored scale by up to one ulp.
-  return __float2half(fminf(65504.0f, amax * kQ8Inv127));
+  // amax * (1/127) is clamped before rounding to f16: 127 * kKvQ8MaxScale
+  // stays below f16's largest finite value, so a block wide enough to saturate
+  // decodes finite instead of overflowing to inf/NaN in q8_pair's f16
+  // multiply. Above amax ~8.3e6 the quotient itself overflows f16, so rounding
+  // first would also zero the block. It also keeps the product an f32 value:
+  // without a consumer the compiler contracts the multiply into the half
+  // conversion (two roundings), which moves a block's stored scale by up to
+  // one ulp.
+  return __float2half(fminf(kKvQ8MaxScale, amax * kQ8Inv127));
 }
 __device__ __forceinline__ uint32_t q8_quant(float x, float d) {
   if (!(d > 0.f) || __builtin_isinf(d))  // an all-zero or non-finite block

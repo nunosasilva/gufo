@@ -12,13 +12,19 @@
 // values: once with `kv8 = 0` on the shadow cache, once with `kv8 = 1` on the
 // Q8_0 rows. Every output float, split maximum and split normalizer must be
 // bit-identical. A wrong scale index, head offset, quant stride, ring modulo or
-// dequantize rounding cannot pass.
+// dequantize rounding cannot pass. It also runs the Q8_0 writer through
+// `KvPrep` and compares its row byte for byte with the host encoder, including
+// a huge saturated block whose scale must stay f16-finite.
 //
 // Both decode bodies read K through `q8_load_half` -> `q8_load8` (the helper
 // the prefill flash kernel's staging calls with the same arguments) and V
 // through `q8_load_quad`; running the single-row and the batched entry points
-// therefore covers both loaders and both indexing schemes (ring `row(pk)` and
-// the global visits' linear `pk`).
+// therefore covers both dequantize loaders on global visits with both ring
+// (`row(pk)`, where cap < position) and linear (`pk`) indexing. The fused
+// `KvAttnDecode`, `AttnDecodeSegs`, the prefill kernel and SWA masking are
+// exercised end to end by `inkling2_cache_test` and `inkling2_spec_test`;
+// the block-saturation check on the model's own writer rows is in
+// `inkling2_kv_dtype_test`.
 //
 // Needs a HIP device but no model file: it runs in seconds.
 #include <hip/hip_fp16.h>
@@ -103,7 +109,8 @@ Q8Row EncodeQ8Row(const float* values) {
     float amax = 0.0f;
     for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
       amax = std::fmax(amax, std::fabs(values[b * i2::kKvQ8Block + i]));
-    const __half scale = __float2half(amax / 127.0f);
+    const __half scale =
+        __float2half(std::fmin(amax / 127.0f, i2::kKvQ8MaxScale));
     scales[b] = scale;
     const float d = __half2float(scale);
     for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
@@ -372,6 +379,85 @@ bool CaseEqual(Harness& h, const Case& c, bool rows, const char* label) {
   return ok;
 }
 
+// The Q8_0 writer: `kvprep_block<true>` (the K/V conv/prep body, used by
+// `KvPrep` and `KvAttnDecode`) must store the row the host layout encoder
+// produces, including a saturated block whose scale is clamped to
+// `kKvQ8MaxScale` so the reader's f16 multiply stays finite.
+bool WriterChecks() {
+  constexpr int kConvFloats = 6656 * 3;
+  Dev<float> k(kRow), v(kRow), wk(kRow * 4), wv(kRow * 4), conv(kConvFloats);
+  Dev<i2::fast::SlotEntry> slots(48);
+  Dev<int> pos(1);
+  Dev<std::uint8_t> k8(i2::kKvQ8RowBytes), v8(i2::kKvQ8RowBytes);
+  std::vector<float> kv(kRow, 0.0f), vv(kRow, 0.0f);
+  for (std::size_t b = 0; b < i2::kKvQ8Blocks; ++b) {
+    for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
+      const std::size_t at = b * i2::kKvQ8Block + i;
+      float value = 0.3f * std::sin(static_cast<float>(at) * 0.017f) -
+                    0.1f * std::cos(static_cast<float>(at) * 0.031f);
+      if (b == 0)
+        value = 1.0e6f;
+      else if (b == 1)
+        value = 0.0f;
+      else if (b == 2)
+        value = -1.0e6f;
+      else if (b == 3 && i == 0)
+        value = 40.0f;
+      kv[at] = value;
+    }
+  }
+  const std::vector<float> zeros(kRow * 4, 0.0f);
+  const std::vector<float> conv_zeros(kConvFloats, 0.0f);
+  k.Put(kv);
+  v.Put(vv);
+  wk.Put(zeros);
+  wv.Put(zeros);
+  conv.Put(conv_zeros);
+  std::vector<i2::fast::SlotEntry> host_slots(
+      48, i2::fast::SlotEntry{nullptr, nullptr, nullptr, 0, 0});
+  host_slots[0] = {k8.p, v8.p, conv.p, 1, 0};
+  slots.Put(host_slots);
+  std::vector<int> pv{0};
+  pos.Put(pv);
+  i2::fast::KvPrepArgs args{};
+  args.k = k.p;
+  args.v = v.p;
+  args.wk = wk.p;
+  args.wv = wv.p;
+  args.slot = slots.p;
+  args.conv_off_k = 0;
+  args.conv_off_v = 1024;
+  args.pos = pos.p;
+  args.scale = 1.0f;
+  args.qk_thr = 1.0e30f;
+  args.eps = 1.0e-6f;
+  args.kv8 = 1;
+  i2::fast::KvPrep(nullptr, args, 1);
+  Chk("kvprep");
+  if (hipStreamSynchronize(nullptr) != hipSuccess)
+    throw std::runtime_error("stream sync failed");
+  const std::vector<std::uint8_t> got = k8.Get(i2::kKvQ8RowBytes);
+  const Q8Row want = EncodeQ8Row(kv.data());
+  if (got != want.bytes) {
+    for (std::size_t i = 0; i < got.size(); ++i)
+      if (got[i] != want.bytes[i]) {
+        std::printf("FAIL writer: first byte mismatch at %zu: %u vs %u\n", i,
+                    unsigned{got[i]}, unsigned{want.bytes[i]});
+        break;
+      }
+    return false;
+  }
+  const __half huge_scale = reinterpret_cast<const __half*>(got.data())[0];
+  if (__half2float(huge_scale) != i2::kKvQ8MaxScale ||
+      !std::isfinite(__half2float(huge_scale)) ||
+      127.0f * __half2float(huge_scale) > 65504.0f) {
+    std::printf("FAIL writer: saturated scale is not finite: %g\n",
+                __half2float(huge_scale));
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -401,8 +487,9 @@ int main(int argc, char** argv) {
   try {
     Harness h(rows);
     // Decode: positions within the first block, across split boundaries, and
-    // past a ring wrap (cap < position), with the split count the engine
-    // derives for each position.
+    // past a ring wrap (cap < position). The split count covers the whole
+    // context up to that position (some splits can be empty; every key is read
+    // once and the reduction sees the same bookkeeping in both storages).
     for (const int p : {0, 1, 63, 127, 128, 130, 600, 2047}) {
       for (const int cap : {p + 1, 64}) {
         Case c;
@@ -441,8 +528,11 @@ int main(int argc, char** argv) {
           return 1;
       }
     }
+    if (!WriterChecks())
+      return 1;
     std::printf(
-        "PASS: fp16 and Q8_0 readers agree bit for bit on both kernels\n");
+        "PASS: fp16 and Q8_0 readers agree bit for bit on both kernels; "
+        "Q8_0 writer matches the layout encoder and clamps huge scales\n");
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "inkling2 kv contract: %s\n", e.what());

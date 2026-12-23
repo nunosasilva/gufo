@@ -403,10 +403,10 @@ single-session decode.
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
 | `inkling2_dflash2_dense_test` | GPU, no model: the DFlash2 prefill injection's dense Q4_K and Q6_K GEMMs (`fs::GemmDenseK`) against a CPU decode of each format; the drafter's own kernels are core's `dflash2_kernels_test` |
 | `inkling2_spec_test --model GGUF [--draft DRAFT] [--kv-dtype f16\|q8_0]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy drafting on a real chat prompt equal to plain decoding with at least 20% of proposals kept. Defaults to `q8_0` |
-| `inkling2_bench [--kv-dtype f16\|q8_0]` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--draft` speculative speed, acceptance and calibration. Defaults to `q8_0`; `--kv-dtype f16` is the reference its BENCHMARKS rows were recorded on before December 2026 |
+| `inkling2_bench [--kv-dtype f16\|q8_0]` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--draft` speculative speed, acceptance and calibration. Defaults to `q8_0`; `--kv-dtype f16` is the reference its earlier BENCHMARKS rows were recorded on before the Q8_0 default |
 
 The GPU tests run by hand; hosted CI builds the model (Linux and Windows) and
-runs the two CPU tests. `inkling2_kv_contract_test` needs no model but a HIP
+runs the three CPU tests. `inkling2_kv_contract_test` needs no model but a HIP
 device, so it is a target rather than a CTest entry: hosted checks do not build
 the HIP extension.
 

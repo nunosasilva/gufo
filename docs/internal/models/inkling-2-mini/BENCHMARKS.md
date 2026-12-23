@@ -511,21 +511,24 @@ ceiling 240.55 GB/s read and 220.96 GB/s write
 `1f7792ba` and the change, both the `gpu-test` CMake preset (RelWithDebInfo,
 `-DNDEBUG` engine libraries), `inkling2_bench`, UD-Q4_K_XL, one process per
 run, greedy, 32 decode tokens after the prefill. The branch has since been
-rebased forward five times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`,
-`5b58d311`) and re-qualified by the bit-exact gates after each (contract, chunk
-invariance, verification, drafter); the quality gates were also re-run on
-`5b58d311` (ROCm 10.2, December 16, 2026) and its f16 oracle dumps are
-byte-identical to upstream's. The table was re-measured on `5b58d311` (ROCm
-10.2, December 16, 2026, medians of two runs each, `~/.cache/gufo-ids/210k.bin`
-as the token stream); the `adb90a36` fill (build `6b6a5266`, December 15, 2026,
-ROCm 10.1) and the `1f7792ba` fill are superseded. The token stream is not in
-the repository (MoE routing makes absolute rates stream-dependent; both
-storages are always measured on one stream).
+rebased forward six times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`,
+`5b58d311`, `f03b85cd`) and re-qualified by the bit-exact gates after each
+(contract, chunk invariance, verification, drafter); the quality gates were
+also re-run on `5b58d311` (ROCm 10.2, December 16, 2026) and `f03b85cd` (ROCm
+10.2, December 23, 2026), with f16 oracle dumps byte-identical to upstream's
+in both prefill and `--single` modes. The table was re-measured on `5b58d311`
+(ROCm 10.2, December 16, 2026, medians of two runs each,
+`~/.cache/gufo-ids/210k.bin` as the token stream) and not re-measured on
+`f03b85cd`; the `adb90a36` fill (build `6b6a5266`, December 15, 2026, ROCm
+10.1) and the `1f7792ba` fill are superseded. The token stream is not in the
+repository (MoE routing makes absolute rates stream-dependent; both storages
+are always measured on one stream).
 The fp16 rows of the change run main's code path unchanged: every Q8_0
 addition is a compile-time `if constexpr (Q8)`/`template<bool Q8>` branch,
-`false` here, which the `5b58d311` oracle comparison at 512 positions (prefill
-and `--single`, `7c1dd1e3…` / `a5f96f9b…`) and the second-machine comparison
-below confirm by finding `--kv-dtype f16` dumps byte-identical to the base's.
+`false` here, which the `5b58d311` and `f03b85cd` oracle comparisons at 512
+positions (prefill and `--single`, `7c1dd1e3…` / `a5f96f9b…`) and the
+second-machine comparison below confirm by finding `--kv-dtype f16` dumps
+byte-identical to the base's.
 Logits hashes pin the token stream as much as the code, so they are not
 quoted.
 
@@ -579,7 +582,7 @@ by `--sessions`), one session:
 | 1,048,576 (native) | 33.098 GiB | 17.585 GiB | 15.51 GiB |
 
 (`inkling2_kv_dtype_test --model GGUF --ids IDS --bytes-only --n <context - 104>
---decode 40` prints these; re-checked unchanged on `5b58d311`. The ring grew
+--decode 40` prints these; re-checked unchanged on `5b58d311` and `f03b85cd`. The ring grew
 with #1589's 6,144-token ubatch, so rows recorded before that base are 0.3 GiB
 smaller.)
 
@@ -601,7 +604,7 @@ per-session state out of the ledger.
 ### With the DFlash2 drafter
 
 `inkling2_bench --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` on the `1f7792ba`
-build (not re-measured on `adb90a36` or `5b58d311`), `--kv-dtype` on both
+build (not re-measured on `adb90a36`, `5b58d311` or `f03b85cd`), `--kv-dtype` on both
 sides, depth 3 proposals, docs text. "identical" means the drafted output
 equals plain decoding's tokens on the shared prefix.
 

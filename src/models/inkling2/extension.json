@@ -98,6 +98,7 @@
       "type": "string",
       "commands": [
         "serve",
+        "chat",
         "bench",
         "prompt"
       ],
