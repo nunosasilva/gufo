@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The real prompt and chat entry points resolve --kv-dtype before model load.
+"""The real prompt, chat, serve and bench entry points resolve --kv-dtype.
 
 A minimal qwen4exp GGUF claims the Qwen4 provider, so the CLI reaches the
 driver with the option delivered. An unknown --kv-dtype must be refused by
@@ -13,9 +13,14 @@ import tempfile
 
 binary = sys.argv[1]
 OPTION_ERROR = (
-    "Qwen4-35B-A3B: --kv-dtype: unknown --kv-dtype 'q4_0': expected f16, q8_0 or q6_0"
+    "--kv-dtype: unknown --kv-dtype 'q4_0': expected f16, q8_0 or q6_0"
 )
-LOAD_FAILED = "Qwen4-35B-A3B load failed:"
+LOAD_FAILED = {
+    "prompt": "Qwen4-35B-A3B load failed:",
+    "chat": "Qwen4-35B-A3B load failed:",
+    "serve llm": "Failed to load Qwen4-35B-A3B model:",
+    "bench": "Error creating Qwen4-35B-A3B model:",
+}
 
 
 def write_fixture(path):
@@ -32,7 +37,7 @@ def write_fixture(path):
     pod("I", 0x46554747)
     pod("I", 3)
     pod("Q", 0)
-    pod("Q", 3)
+    pod("Q", 4)
     text("general.architecture")
     pod("I", 8)
     text("qwen4exp")
@@ -42,14 +47,18 @@ def write_fixture(path):
     text("qwen4exp.block_count")
     pod("I", 4)
     pod("I", 1)
+    text("qwen4exp.context_length")
+    pod("I", 4)
+    pod("I", 8192)
     while len(data) % 32:
         data.append(0)
     path.write_bytes(data)
 
 
 def run(command, model, kv_dtype):
+    args = [binary, *command.split(), "--model", str(model), "--kv-dtype", kv_dtype]
     return subprocess.run(
-        [binary, command, "--model", str(model), "--kv-dtype", kv_dtype, *extra(command)],
+        args + extra(command),
         text=True,
         capture_output=True,
         timeout=60,
@@ -57,26 +66,30 @@ def run(command, model, kv_dtype):
 
 
 def extra(command):
-    return ["--raw", "--prompt", "hi", "--max-tokens", "1"] if command == "prompt" else []
+    if command == "prompt":
+        return ["--raw", "--prompt", "hi", "--max-tokens", "1"]
+    if command == "serve":
+        return ["--no-download"]
+    return []
 
 
 with tempfile.TemporaryDirectory() as temporary:
     model = pathlib.Path(temporary) / "qwen4-fixture.gguf"
     write_fixture(model)
-    for command in ("prompt", "chat"):
+    for command in ("prompt", "chat", "serve llm", "bench"):
         refused = run(command, model, "q4_0")
         combined = refused.stdout + refused.stderr
         if refused.returncode != 1 or OPTION_ERROR not in combined:
             raise AssertionError(
                 f"{command} did not refuse an unknown --kv-dtype before load:\n{combined}"
             )
-        if LOAD_FAILED in combined:
+        if LOAD_FAILED[command] in combined:
             raise AssertionError(f"{command} reached model load for an unknown --kv-dtype:\n{combined}")
 
         for valid in ("q8_0", "q6_0"):
             reached = run(command, model, valid)
             combined = reached.stdout + reached.stderr
-            if reached.returncode != 1 or LOAD_FAILED not in combined:
+            if reached.returncode != 1 or LOAD_FAILED[command] not in combined:
                 raise AssertionError(
                     f"{command} did not reach model load with --kv-dtype {valid}:\n{combined}"
                 )
@@ -84,4 +97,4 @@ with tempfile.TemporaryDirectory() as temporary:
                 raise AssertionError(
                     f"{command} refused a valid --kv-dtype {valid}:\n{combined}"
                 )
-    print("prompt/chat resolve --kv-dtype before model load")
+    print("prompt/chat/serve/bench resolve --kv-dtype before model load")
