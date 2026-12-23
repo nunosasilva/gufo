@@ -432,8 +432,8 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-Re-measured on `5b58d311` at `109959fc` with ROCm 10.2 on December 16, 2026 on
-this host
+Re-measured on `5b58d311` at `109959fc` with ROCm 10.2 on December 16, 2026
+(not re-measured on `f03b85cd`) on this host
 (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
 UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
 `-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four repetitions;
@@ -557,7 +557,7 @@ difference being the 490 MiB row saving plus page rounding (a 4,096-token
 q6_0 session reserves 70 MiB).
 
 Re-measured on `5b58d311` at `cfd8c6df` with ROCm 10.2 on December 16, 2026
-on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
+(not re-measured on `f03b85cd`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
 `performance`, UD-Q4_K_XL, the same protocol as the q8_0 table: three
 `gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
 `-d 0`, one `-d 200000` — so each cell is four runs; means and standard

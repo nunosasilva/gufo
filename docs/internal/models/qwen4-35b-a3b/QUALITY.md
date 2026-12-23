@@ -274,25 +274,23 @@ change):
 | max \|Δlogit\| | mean 1.36, max 5.85 |
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
-current base is `5b58d311`; the upstream commits since `adb90a36` include three
-touching `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
-`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (#2058, #2067
-and #2070; none touches `tools/ci/kernel-resources.json`), so the pair was
-taken again on the new base, at `a06a6023`. Both trees were built by the same
-compiler and flags (ROCm 10.2): `origin/main` at `5b58d311` has no `--kv-dtype`
-option (f16 is its only storage), while the branch at `a06a6023` passes
+current base is `f03b85cd`; its 234 commits since `5b58d311` touch
+`src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
+`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (including
+TP=2, raw-indexer-key and attention-merge work), so the pair was taken again on
+the new base at branch tip `ee92f759`. Both trees were built by the same
+compiler and flags (ROCm 10.2, clang 24): `origin/main` at `f03b85cd` has no
+`--kv-dtype` option (f16 is its only storage), while the branch passes
 `--kv-dtype f16` explicitly. The probe dump over the 1,158-token prompt fixture
-(`docs/models/qwen4-35b-a3b.md` at `8a210c8d`, sha256 `764c71d9…`; the current
-page's expanded paragraph tokenizes to 1,186; full 248,320-token vocabulary,
-batch 512) is byte-identical:
+(`~/.cache/gufo-perf/q1/prompt-1158.md`; full 248,320-token vocabulary) is
+byte-identical at both batch 512 and batch 1:
 
 ```
-origin/main 5b58d311  sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
-branch a06a6023       sha256 097daa92e75e7f90e30bd6dd42cd75d250c1e3bbc5fd31690792af0f563bdfc3
+origin/main f03b85cd  b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+branch ee92f759       b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+origin/main f03b85cd  b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
+branch ee92f759       b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
 ```
-
-The Q6_0 commits after `a06a6023` (`ceea76ed`, `d88a9bd7`, `cfd8c6df`) touch
-kernel files, so a re-take of the pair at the tip is due on the next rebase.
 
 On `adb90a36`, greedy server responses at one and eight concurrent requests
 also matched byte for byte, token logprobs included, while the batched decode
@@ -305,10 +303,13 @@ full-vocabulary KL 8.623e-3, so the Q8_0 additions leave the default storage's
 output alone on every base tested. One prompt at one context, teacher-forced,
 is what these figures are, not a guarantee about every output. The 892-token
 divergence table above and the checkpoint and YaRN runs below predate the
-rebase onto `adb90a36` and were not retaken on `adb90a36` or `5b58d311`. On
-`5b58d311` the Q8_0 probe over the same 1,158-token prompt agrees on 1,119 of
-1,158 next tokens (96.63%) at mean full-vocabulary KL 9.859e-3 (median
-1.714e-3, p95 3.908e-2, max 1.063; max |Δlogit| 6.500).
+rebase onto `adb90a36` and were not retaken on `adb90a36`, `5b58d311` or
+`f03b85cd`. On `5b58d311` the Q8_0 probe over the same 1,158-token prompt
+agrees on 1,119 of 1,158 next tokens (96.63%) at mean full-vocabulary KL
+9.859e-3 (median 1.714e-3, p95 3.908e-2, max 1.063; max |Δlogit| 6.500). On
+`f03b85cd` at `ee92f759` the batch-1 probe agrees on 1,118/1,158 (96.55%) at
+mean KL 8.6454e-3 (median 1.4041e-3, p95 3.1862e-2, max 0.5649; max |Δlogit|
+7.8498) and the batch-512 probe reads 96.98% / 8.623e-3.
 
 The claim to quote is therefore *this branch's diff leaves the f16 dump alone*,
 which stays true however far `main` moves. Re-take the pair only if a commit
@@ -389,25 +390,26 @@ overlapping; see BENCHMARKS) while cutting per-token state by 19% (10.8 against
 
 The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512` over
 the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
-`5b58d311` with ROCm 10.2 at `761204c9`. Batch 1 makes all three storages take
-the same projection route, so the table is the isolated K/V-storage
-measurement (the Q8_0 section above explains why a wide batch is not):
+`f03b85cd` with ROCm 10.2 (clang 24) at branch tip `ee92f759`. Batch 1 makes
+all three storages take the same projection route, so the table is the
+isolated K/V-storage measurement (the Q8_0 section above explains why a wide
+batch is not):
 
 | Measure | q8_0 vs f16 (batch 1) | q6_0 vs f16 (batch 1) |
 | --- | ---: | ---: |
-| Next-token agreement, 1,158 positions | 1,116/1,158 (96.37%) | 1,110/1,158 (95.85%) |
-| KL mean, full 248,320-token vocabulary | 9.543e-3 | 1.176e-2 |
-| KL median | 1.704e-3 | 2.263e-3 |
-| KL p95 | 3.878e-2 | 4.585e-2 |
-| KL max | 0.9499 | 0.4057 |
-| KL mean by third | 9.613e-3 / 1.200e-2 / 7.017e-3 | 1.210e-2 / 1.315e-2 / 1.003e-2 |
-| max \|Δlogit\| | 6.629 | 8.309 |
+| Next-token agreement, 1,158 positions | 1,118/1,158 (96.55%) | 1,118/1,158 (96.55%) |
+| KL mean, full 248,320-token vocabulary | 8.6454e-3 | 1.1002e-2 |
+| KL median | 1.4041e-3 | 1.8636e-3 |
+| KL p95 | 3.1862e-2 | 4.6769e-2 |
+| KL max | 0.5649 | 0.3739 |
+| KL mean by third | 8.286e-3 / 1.004e-2 / 7.609e-3 | 1.064e-2 / 1.349e-2 / 8.873e-3 |
+| max \|Δlogit\| | 7.8498 | 6.7013 |
 
-Against q8_0 directly, q6_0 agrees on 1,115/1,158 next tokens (96.29%) at mean
-KL 1.124e-2. q6_0's mean KL is 1.23× q8_0's, for a row that is 40.6 % of
+Against q8_0 directly, q6_0 agrees on 1,117/1,158 next tokens (96.46%) at mean
+KL 1.1508e-2. q6_0's mean KL is 1.27× q8_0's, for a row that is 40.6 % of
 f16's bytes and 76.5 % of q8_0's (the same footprint as an 8-bit/4-bit plane
-mix). A wide-batch (batch 512) probe on the same fixture reads 96.63% /
-9.859e-3 for q8_0 and 95.51% / 1.264e-2 for q6_0, but there the fused-vs-split
+mix). A wide-batch (batch 512) probe on the same fixture reads 96.98% /
+8.623e-3 for q8_0 and 96.55% / 1.100e-2 for q6_0, but there the fused-vs-split
 projection route is a second change (as the Q8_0 section explains).
 
 The row format and guards are pinned for both quantized storages by
