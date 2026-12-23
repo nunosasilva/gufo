@@ -438,7 +438,7 @@ if (TARGET gufo AND TARGET gufo_qwen4_35b_a3b_hip AND Python3_EXECUTABLE)
   add_test(NAME qwen4exp.driver_kv_dtype COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/driver_kv_dtype_test.py $<TARGET_FILE:gufo>)
   set_tests_properties(qwen4exp.driver_kv_dtype PROPERTIES
-    LABELS "qwen4exp;families;qwen;hip;cli" TIMEOUT 120)
+    LABELS "qwen4exp;families;qwen;hip;cli;qwen4exp-kernels" TIMEOUT 120)
 endif()
 
 if (TARGET gufo_qwen4_35b_a3b_hip)
