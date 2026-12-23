@@ -494,7 +494,8 @@ The scheduler drives it:
    zeroed), and drops a frontier that a write still reads last: dropping it
    fails the write, and with it the checkpoint that brings the conversation
    back. Admission keeps that frontier while the write queue makes
-   progress (a piece settled within `ComponentTextCache::kStateWriteWait`, 30 s)
+   progress (a job accepted, a job started, or a piece settled within
+   `ComponentTextCache::kStateWriteWait`, 30 s)
    and the oldest write still reading it was captured less than
    `kStateWriteHoldSteps` such windows (5 min) ago, then reclaims it even if
    the queue still progresses; a queue with no progress for 30 s is reclaimed

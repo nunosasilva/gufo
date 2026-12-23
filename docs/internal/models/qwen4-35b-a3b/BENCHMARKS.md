@@ -432,7 +432,7 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-Re-measured on `5b58d311` at `109959fc` with ROCm 10.2 on December 16, 2026
+Re-measured on `5b58d311` at `425a268b` with ROCm 10.2 on December 16, 2026
 (not re-measured on `f03b85cd`) on this host
 (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
 UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
@@ -448,7 +448,7 @@ three runs); the three logged invocations per storage are the table below.
 | 200,000 | 2,709 ± 16 | 2,545 ± 9 (−6.0%) | 56.9 ± 0.7 | 56.1 ± 0.5 (−1.5%) |
 
 This session reads −3.5% at depth 0 and −6.0% at 200,000; the later
-three-storage session (`## Q6_0 K/V cache`, at `cfd8c6df`) reads −4.4% and
+three-storage session (`## Q6_0 K/V cache`, at `ab826a4f`) reads −4.4% and
 −6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
 same-base sessions, while the 200,000-token figure agrees within 0.1 pp.
 
@@ -498,7 +498,7 @@ all sessions warmed first:
 | 8 | 24.3 | 194.1 | 23.9 | 191.4 |
 
 Measured before the rebase onto `adb90a36` (head with parent `f8c18ac5`) and
-not retaken on `adb90a36` or `5b58d311` (including this re-measure), so the
+not retaken on `adb90a36`, `5b58d311` (including this re-measure) or `f03b85cd`, so the
 eight-user row is the cell that exercises
 `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
@@ -556,7 +556,7 @@ session reserves 2,146 MiB as q6_0 against 2,666 MiB as q8_0, the 520 MiB
 difference being the 490 MiB row saving plus page rounding (a 4,096-token
 q6_0 session reserves 70 MiB).
 
-Re-measured on `5b58d311` at `cfd8c6df` with ROCm 10.2 on December 16, 2026
+Re-measured on `5b58d311` at `ab826a4f` with ROCm 10.2 on December 16, 2026
 (not re-measured on `f03b85cd`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
 `performance`, UD-Q4_K_XL, the same protocol as the q8_0 table: three
 `gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
@@ -583,7 +583,7 @@ indexer's tile cap rather than K/V bandwidth, and prefill takes the same split
 `Dense + PrepareAttention` route as q8_0. Against f16 both quantized storages
 cost 3.5–6.7% prefill and 1–2% decode. Q6_0 is a capacity option only: 19% less
 state per token (10.8 against 13.3 KiB, 1.555 against 2.034 GiB of K/V at
-200,704), at 1.23× q8_0's mean KL (QUALITY.md).
+200,704), at 1.27× q8_0's mean KL (QUALITY.md).
 
 ## Prefill yield cadence (December 14, 2026; re-measured December 16, 2026)
 
@@ -597,18 +597,20 @@ sized by the depth it attends over against `kShortPassDecoderWait` (250 ms).
 The target is **200 ms**, from 250 ms, which takes a 4,096-row pass from five
 or six groups to seven and a 2,048-token prompt from three groups to four.
 
-The cadence code is the same as the pre-rebase 8-slot branch's
-(`src/runtime/sched/policy.cpp`, `tests/runtime/sched/policy_test.cpp`,
-`kMaxPrefillLayerGroups` in `src/families/qwen/qwen4exp_engine/runner.cpp`);
-`src/runtime/sched/policy.hpp` differs only in its comment.
+The cadence code is `kTargetDecoderWait` (200 ms) and `kShortPassDecoderWait`
+(250 ms) in `src/runtime/sched/policy.hpp`, `Policy::LayerGroups` in
+`src/runtime/sched/policy.cpp` and `kMaxPrefillLayerGroups` in
+`src/families/qwen/qwen4exp_engine/runner.cpp`; the rest of the policy,
+including upstream's shared-pass token rule, is upstream's and unchanged by
+this branch.
 The 250 vs 200 ms comparison was re-measured on `5b58d311` with ROCm 10.2 on
 December 16, 2026; the 167 ms rung and the earlier ladder below are the
-December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36` or
-`5b58d311`.
+December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36`,
+`5b58d311` or `f03b85cd`.
 
 ### Re-measured on 5b58d311 (December 16, 2026, ROCm 10.2)
 
-Two binaries built from `109959fc` differ only in `kTargetDecoderWait`
+Two binaries built from `425a268b` differ only in `kTargetDecoderWait`
 (250 vs 200 ms; `kShortPassDecoderWait` stays 250 ms). Measured with
 `tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V, MTP, 8
 sessions, `--think off`, `--max-pending-per-client 8`,

@@ -601,10 +601,10 @@ void DecodeGraphChecks(const Executor& exec) {
 }
 
 /// The quantized checkpoint path. `WalkSnapshot` sizes each plane from the
-/// payload's own storage, `CopyNativeKeys` derives its row width from the same
-/// enum, and the header's `kv_dtype` plus the layout version keep the storages
-/// apart -- none of which any CPU test can reach, and a wrong row width
-/// mis-sizes every checkpoint silently. The subject is a real executor per
+/// payload's own storage and the header's `kv_dtype` plus the layout version
+/// keep the storages apart -- none of which any CPU test can reach, and a
+/// wrong row width mis-sizes every checkpoint silently. The subject is a real
+/// executor per
 /// storage (f16, q8_0, q6_0): each payload must be exactly `2 * attention
 /// layers * position * (1024 - row_bytes)` bytes smaller than f16, must carry
 /// its storage tag, must restore byte for byte, and must never load across

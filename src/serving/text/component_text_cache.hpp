@@ -224,26 +224,27 @@ public:
   // work units). Returns whether `bytes` can be charged now.
   //
   // A frontier that a disk write still reads in place goes last, and stays
-  // only while the persistence queue makes piece progress and the oldest
-  // write still reading it was captured less than `write_wait *
-  // kStateWriteHoldSteps` ago: dropping it would fail the write. The anchor
-  // moves forward when an older write finishes, so a churning sequence of
-  // writes can hold a frontier longer than the window from its first capture.
-  // Age is not progress, but progress cannot hold a frontier forever: past
-  // the hold window admission reclaims it even while the queue progresses, so
-  // a saturated queue cannot defer admission without bound; a queue with no
-  // progress for `write_wait` is still reclaimed at `write_wait`. Admission
-  // passes kStateWriteWait, a running request's decode passes zero and does
-  // not wait. `lossless` skips such frontiers whatever their progress and age,
-  // so no write is waited for or dropped.
+  // only while the persistence queue makes progress (a job accepted, taken by
+  // the worker, or a piece settled) and the oldest write still reading it was
+  // captured less than `write_wait * kStateWriteHoldSteps` ago: dropping it
+  // would fail the write. The anchor moves forward when an older write
+  // finishes, so a churning sequence of writes can hold a frontier longer
+  // than the window from its first capture. Age is not progress, but progress
+  // cannot hold a frontier forever: past the hold window admission reclaims
+  // it even while the queue progresses, so a saturated queue cannot defer
+  // admission without bound; a queue with no progress for `write_wait` is
+  // still reclaimed at `write_wait`. Admission passes kStateWriteWait, a
+  // running request's decode passes zero and does not wait. `lossless` skips
+  // such frontiers whatever their progress and age, so no write is waited for
+  // or dropped.
   [[nodiscard]] bool ReclaimState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
       std::chrono::milliseconds write_wait = {}, bool reuse = true,
       std::size_t stable = static_cast<std::size_t>(-1), bool lossless = false);
   // How long admission keeps an idle frontier whose disk write reads it in
-  // place while the persistence queue makes no piece progress: a stalled
-  // write is reclaimed after this, while a progressing one is held at most
+  // place while the persistence queue makes no progress: a stalled write is
+  // reclaimed after this, while a progressing one is held at most
   // kStateWriteHoldSteps times this. Losing one costs its whole prefill
   // when the conversation returns (40 s at 66K tokens).
   static constexpr std::chrono::milliseconds kStateWriteWait{30000};

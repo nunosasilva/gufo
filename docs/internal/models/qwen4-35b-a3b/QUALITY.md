@@ -259,8 +259,9 @@ storage is a memory trade with a prefill cost and little decode change, not a
 speedup, because the block-selection indexer caps what decode reads (see
 BENCHMARKS).
 
-Divergence against the same build storing f16 rows, `qwen4_35b_a3b_gpu_probe
---dump` over an 892-token prompt of this repository's own documentation, batch
+Historical divergence against the same build storing f16 rows (measured before
+the `adb90a36` rebase and not retaken since), `qwen4_35b_a3b_gpu_probe --dump`
+over an 892-token prompt of this repository's own documentation, batch
 1 so both storage runs take the same projection route (that is what isolates
 the K/V storage: at a wide batch the fused `AttentionF16Gemm` writes the rows
 for f16 and Q8_0 takes `Dense + PrepareAttention` instead, which is a second
@@ -278,7 +279,7 @@ current base is `f03b85cd`; its 234 commits since `5b58d311` touch
 `src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
 `src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (including
 TP=2, raw-indexer-key and attention-merge work), so the pair was taken again on
-the new base at branch tip `ee92f759`. Both trees were built by the same
+the new base at the commit measured (`ee92f759`). Both trees were built by the same
 compiler and flags (ROCm 10.2, clang 24): `origin/main` at `f03b85cd` has no
 `--kv-dtype` option (f16 is its only storage), while the branch passes
 `--kv-dtype f16` explicitly. The probe dump over the 1,158-token prompt fixture
@@ -295,7 +296,7 @@ branch ee92f759       b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce70095392
 On `adb90a36`, greedy server responses at one and eight concurrent requests
 also matched byte for byte, token logprobs included, while the batched decode
 path was active (`plan=batched-w8/w7/w5/w4/w3/w2`); the two response JSON files
-share sha256 `d2476dde…`; not retaken on `5b58d311`. On the previous base the
+share sha256 `d2476dde…`; not retaken on `5b58d311` or `f03b85cd`. On the previous base the
 same probe dump also matched (1,522 tokens, sha256 `915588a9…` against parent
 `f8c18ac5`), and on `adb90a36` the 1,158-token dump was `98443a71…` with the
 Q8_0 probe agreeing on 1,123 of 1,158 next tokens (96.98%) at mean
@@ -386,11 +387,11 @@ scales][256 B low nibbles][128 B high 2-bit]` = 416 B against 1,024 B f16 and
 544 B q8_0 (`src/families/qwen/qwen4exp_engine/kv_layout.hpp`). It runs at
 speed parity with q8_0 (prefill within −0.7%, decode within +0.4%, ranges
 overlapping; see BENCHMARKS) while cutting per-token state by 19% (10.8 against
-13.3 KiB) and K/V rows by 24%; the cost is 1.23× q8_0's mean KL.
+13.3 KiB) and K/V rows by 24%; the cost is 1.27× q8_0's mean KL.
 
 The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512` over
 the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
-`f03b85cd` with ROCm 10.2 (clang 24) at branch tip `ee92f759`. Batch 1 makes
+`f03b85cd` with ROCm 10.2 (clang 24) at the commit measured (`ee92f759`). Batch 1 makes
 all three storages take the same projection route, so the table is the
 isolated K/V-storage measurement (the Q8_0 section above explains why a wide
 batch is not):
@@ -403,7 +404,7 @@ batch is not):
 | KL p95 | 3.1862e-2 | 4.6769e-2 |
 | KL max | 0.5649 | 0.3739 |
 | KL mean by third | 8.286e-3 / 1.004e-2 / 7.609e-3 | 1.064e-2 / 1.349e-2 / 8.873e-3 |
-| max \|Δlogit\| | 7.8498 | 6.7013 |
+| max \|Δlogit\| mean / max | 1.4417 / 7.8498 | 1.6009 / 6.7013 |
 
 Against q8_0 directly, q6_0 agrees on 1,117/1,158 next tokens (96.46%) at mean
 KL 1.1508e-2. q6_0's mean KL is 1.27× q8_0's, for a row that is 40.6 % of

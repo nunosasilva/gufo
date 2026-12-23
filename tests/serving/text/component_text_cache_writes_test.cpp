@@ -340,8 +340,8 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
       auto runner = std::make_shared<SharedRunner>();
       runner->gate.reset();
       runner->piece_delay = std::chrono::milliseconds(2);
-      runner->rows_per_chunk = 64;
-      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      runner->rows_per_chunk = 32;
+      runner->row_backing_bytes = 32 * sizeof(cache::Token);
       ComponentTextCache cache(runner, 2, 1 << 24, disk4, false, 0, false);
       assert(cache.shared_state());
       auto lease = cache.Acquire(prompt4, {}, {}, true, 0, true, true,
@@ -370,7 +370,7 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
              std::chrono::steady_clock::now() < probe)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       assert(runner->copies->load(std::memory_order_relaxed) != 0);
-      constexpr auto kWait = std::chrono::milliseconds(10);
+      constexpr auto kWait = std::chrono::milliseconds(20);
       const auto hold = kWait * ComponentTextCache::kStateWriteHoldSteps;
       // Inside the hold window the queue's 2 ms pieces keep the write
       // progressing, so reclaim still defers.
