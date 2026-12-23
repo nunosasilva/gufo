@@ -1000,7 +1000,8 @@ private:
   /// Returns the payload size, or 0 once a visit failed.
   template<typename Visit>
   static std::uint64_t WalkSnapshot(const SnapshotHeader& h,
-                                    const Session* session, Visit&& visit);
+                                    const Session* session,
+                                    std::uint32_t draft_kv_row, Visit&& visit);
 
   /// An activation batch quantized once for the decode GEMVs; `data` is
   /// null when the batch is wide enough for the tiled path.

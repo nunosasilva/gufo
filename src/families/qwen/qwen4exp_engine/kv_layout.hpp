@@ -68,6 +68,13 @@ inline constexpr float kKvQ6MaxScale = 2112.0F;
 /// Bytes of one Q8_0 block: one fp16 scale plus 32 int8 values.
 inline constexpr std::size_t kKvQ8BlockBytes = kKvQ8ScaleBytes + kKvQ8Group;
 
+/// Whether `dtype` names one of the stored layouts. Runtime entry points
+/// validate it before sizing state or launching kernels.
+[[nodiscard]] constexpr bool KvDtypeValid(KvDtype dtype) noexcept {
+  return dtype == KvDtype::kF16 || dtype == KvDtype::kQ8_0 ||
+         dtype == KvDtype::kQ6_0;
+}
+
 /// Bytes of one K or V row of `kv_dim` values (the two KV heads of one
 /// layer). Q6_0 row layout: [kv_dim/32 fp16 scales][kv_dim/2 nibble bytes]
 /// [kv_dim/4 high-bit bytes], low nibble = even value, high nibble = odd,

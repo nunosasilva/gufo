@@ -508,12 +508,15 @@ here, a 5% swing with no code change on that path, so no cell here separates
 the two storages and the 200,000-token single-session column above is the one
 to read.
 
-**One sharing loss to know about**: the shared cache only lends a peer's mapped
-pages to a component whose row divides a 2 MiB page (`kPageBytes % row_bytes ==
-0`), which 1,024 does and 544 does not, so a q8_0 K/V component never adopts
-another session's pages and its captures copy instead of sharing. The
-alternative is byte-granular adoption inside the shared runtime; padding the
-row cannot fix it, because a power-of-two page has only power-of-two divisors.
+**One sharing loss to know about**: the shared cache only adopts a peer's
+mapped page for a component whose row divides a 2 MiB page (`kPageBytes %
+row_bytes == 0`), which 1,024 does and 544 does not. A q8_0 K/V capture still
+shares every chunk whose rows lie within one mapped page (a 139,264 B chunk of
+256 rows); chunks crossing a page boundary copy. On restore, though, a q8_0
+component never adopts those shared pages and copies every shared chunk back
+into the session's own pages. The alternative is byte-granular adoption inside
+the shared runtime; padding the row cannot fix it, because a power-of-two page
+has only power-of-two divisors.
 
 State, from the same row widths the engine allocates: a full 200,704-token
 session's K/V is **3.828 GiB** as f16 and **2.034 GiB** as q8_0 (10 layers ×
@@ -550,8 +553,9 @@ Per token the trunk's rows are 8.125 KiB as q6_0 against 10.625 KiB as q8_0
 and 20.0 KiB as f16; the indexer's pooled keys and the predictor's one
 attention block add the same 2.7 KiB as in the q8_0 paragraph, for **10.8 KiB**
 of state per token against 13.3 KiB as q8_0 and 22.7 KiB as f16. Like q8_0, a
-416 B row does not divide a 2 MiB cache page, so q6_0 captures copy instead of
-sharing pages. The engine's load accounting matches the rows: a 200,704-token
+416 B row does not divide a 2 MiB cache page: a capture shares chunks that
+fit within one mapped page, but a restore copies them instead of adopting the
+page. The engine's load accounting matches the rows: a 200,704-token
 session reserves 2,146 MiB as q6_0 against 2,666 MiB as q8_0, the 520 MiB
 difference being the 490 MiB row saving plus page rounding (a 4,096-token
 q6_0 session reserves 70 MiB).

@@ -750,10 +750,103 @@ void KvSnapshotChecks(const Executor& f16_source,
             "an unknown-storage-tag payload into a " +
                 std::string{qfn::KvDtypeName(cases[j].dtype)} + " executor");
   }
+  {
+    // A direct caller's unknown enum is rejected at executor creation rather
+    // than silently sized as f16 and failing on the first kernel launch.
+    std::string invalid_error;
+    auto invalid = Executor::Create(
+        model, ngram,
+        {.ops = &qfn::rocm::testing::OpsForHidden(c.hidden_size),
+         .max_batch = 128U,
+         .kv_dtype = static_cast<qfn::KvDtype>(3)},
+        &invalid_error);
+    if (invalid || invalid_error.find("K/V storage") == std::string::npos)
+      Throw("invalid kv storage",
+            invalid_error.empty() ? "was accepted" : invalid_error);
+  }
+  // An in-pass prefill checkpoint view is the state SessionSnapshot saves at
+  // a prompt boundary inside one pass. It must carry the session's storage
+  // (and its rotation state) from the live session: the view's save has to
+  // match PrefillCheckpointBytes's claim, carry the storage tag, and restore
+  // byte for byte into the same storage.
+  constexpr std::uint32_t kPrefix = 2;
+  std::vector<std::uint64_t> checkpoint_sizes;
+  for (const auto& item : cases) {
+    auto exec = make(item.dtype);
+    auto source = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                      kContext, &error);
+    if (!source)
+      Throw("kv checkpoint source session", error);
+    if (!exec->ReservePrefillCheckpoint(*source))
+      Throw("kv checkpoint reserve", "no device headroom");
+    std::vector<std::int32_t> prompt(kTokens);
+    for (std::uint32_t t = 0; t < kTokens; ++t)
+      prompt[t] =
+          static_cast<std::int32_t>((t * 7919U + 11U) % (c.vocab_size - 2));
+    const auto claim = exec->PrefillCheckpointBytes(*source, kPrefix);
+    auto capture =
+        exec->MakePrefillCheckpoint(*source, prompt, kPrefix, &error, 0, 0);
+    if (!capture)
+      Throw("kv checkpoint view", error);
+    if (capture->state->kv_dtype() != static_cast<int>(item.dtype))
+      Throw("kv checkpoint view storage",
+            std::string{"view says "} +
+                std::to_string(capture->state->kv_dtype()) + ", expected " +
+                std::to_string(static_cast<int>(item.dtype)));
+    rocm::PrefillCheckpoint* view = capture.get();
+    std::vector<float> logits(c.vocab_size);
+    if (!exec->Forward(*source, prompt, 1, logits.data(),
+                       Executor::ForwardMode::kPrefill, &error,
+                       std::span<rocm::PrefillCheckpoint*>(&view, 1)))
+      Throw("kv checkpoint forward", error);
+    std::vector<std::uint8_t> payload(exec->SnapshotBytes(*capture->state, 0));
+    if (!exec->SaveSnapshot(*capture->state, 0, payload, &error))
+      Throw("kv checkpoint save", error);
+    if (capture->state->position() != kPrefix)
+      Throw("kv checkpoint position",
+            std::to_string(capture->state->position()));
+    if (payload.size() != claim)
+      Throw("kv checkpoint size", std::to_string(payload.size()) +
+                                      " saved vs " + std::to_string(claim) +
+                                      " claimed");
+    std::uint32_t tag = 0;
+    std::memcpy(&tag, payload.data() + 100, sizeof(tag));
+    if (tag != item.tag)
+      Throw("kv checkpoint tag", std::string{qfn::KvDtypeName(item.dtype)} +
+                                     " payload named " + std::to_string(tag) +
+                                     ", expected " + std::to_string(item.tag));
+    checkpoint_sizes.push_back(payload.size());
+    auto target = make(item.dtype);
+    auto restored = target->CreateSession(
+        gufo::core::SessionMode::kAutoregressive, kContext, &error);
+    if (!restored)
+      Throw("kv checkpoint target session", error);
+    Executor::SnapshotInfo info;
+    if (!target->RestoreSnapshot(*restored, payload, &info, &error))
+      Throw("kv checkpoint restore", error);
+    if (info.position != kPrefix)
+      Throw("kv checkpoint restore position", std::to_string(info.position));
+    const auto again = payload_of(*target, *restored);
+    if (again.size() != payload.size() ||
+        std::memcmp(again.data(), payload.data(), again.size()) != 0)
+      Throw("kv checkpoint round trip", "the restored payload differs");
+  }
+  for (std::size_t i = 1; i < checkpoint_sizes.size(); ++i) {
+    const std::uint64_t delta =
+        std::uint64_t{2} * attention_layers * kPrefix *
+        (qfn::KvRowBytes(c.AttentionKvDim(), qfn::KvDtype::kF16) -
+         qfn::KvRowBytes(c.AttentionKvDim(), cases[i].dtype));
+    if (checkpoint_sizes[0] != checkpoint_sizes[i] + delta)
+      Throw("kv checkpoint storage delta",
+            std::to_string(checkpoint_sizes[0]) + " f16 vs " +
+                std::to_string(checkpoint_sizes[i]) + " " +
+                std::string{qfn::KvDtypeName(cases[i].dtype)});
+  }
   std::cout << "K/V checkpoints: f16 " << sizes[0] << " B, q8_0 " << sizes[1]
             << " B, q6_0 " << sizes[2]
             << " B; tags 0/1/2, unknown tag refused, round trips "
-               "byte-identical, cross-storage refused\n";
+               "byte-identical, cross-storage refused; in-pass views carry "
+               "their storage\n";
 }
 
 /// A wide copy verification (ForwardWide) must give every row the logits of

@@ -445,6 +445,9 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
   view.index_capacity_ = source.index_capacity_;
   view.position_ = source.position_ + prefix;
   view.mtp_enabled_ = source.mtp_enabled_;
+  view.kv_dtype_ = source.kv_dtype_;
+  view.yarn_factor_ = source.yarn_factor_;
+  view.yarn_rope_ = source.yarn_rope_;
   view.attention_ = source.attention_;
   view.linear_.resize(source.linear_.size());
   view.blocks_ =
@@ -639,6 +642,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                            std::string* error_msg) {
   if (options.ops == nullptr) {
     AssignError(error_msg, "executor needs an operator table");
+    return nullptr;
+  }
+  if (!KvDtypeValid(options.kv_dtype)) {
+    AssignError(error_msg, "unknown K/V storage");
     return nullptr;
   }
   if (model.tp_world_size() > 1 &&

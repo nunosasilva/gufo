@@ -1232,7 +1232,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   if (tp) {
     const auto* encoder = model->VisionEncoder().get();
     tp_identity = "model=" + ids.model + " draft=" + ids.draft +
-                  " vision=" + (encoder != nullptr ? encoder->identity() : "");
+                  " vision=" + (encoder != nullptr ? encoder->identity() : "") +
+                  " kv=" + std::string{KvDtypeName(model->KvStorage())};
   }
   {
     // The n-gram table may take host memory only beyond the free floor and

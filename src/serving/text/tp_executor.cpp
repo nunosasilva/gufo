@@ -851,7 +851,11 @@ public:
     for (std::size_t i = 0; i < own.size(); ++i) {
       if (peer[i].id != own[i].id || peer[i].kind != own[i].kind ||
           peer[i].rows_per_chunk != own[i].rows_per_chunk ||
-          own[i].id.value == 0 || own[i].id.value >= kPeerBase) {
+          peer[i].row_bytes != own[i].row_bytes ||
+          peer[i].state_bytes != own[i].state_bytes ||
+          peer[i].layout_version != own[i].layout_version ||
+          peer[i].window_rows != own[i].window_rows || own[i].id.value == 0 ||
+          own[i].id.value >= kPeerBase) {
         throw std::runtime_error("TP ranks hold different cache components");
       }
       auto descriptor = peer[i];

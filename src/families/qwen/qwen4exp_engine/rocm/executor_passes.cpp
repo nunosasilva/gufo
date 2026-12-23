@@ -1454,7 +1454,9 @@ bool SameGeometry(const SnapshotHeader& h, const SnapshotHeader& mine) {
 
 template<typename Visit>
 std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
-                                     const Session* session, Visit&& visit) {
+                                     const Session* session,
+                                     std::uint32_t draft_kv_row,
+                                     Visit&& visit) {
   std::uint64_t offset = sizeof(SnapshotHeader);
   const auto region = [&](void* device, std::uint64_t bytes, const char* what,
                           std::uint64_t row_bytes = 0, bool draft = false,
@@ -1555,15 +1557,16 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
             "draft pooled keys",
             std::uint64_t{h.indexer_head_dim} * sizeof(__half), true, true))
       return 0;
-    // The predictor's own rows stay f16 whatever the trunk stores.
+    // The predictor's own rows stay f16 and whole under TP=2, where the
+    // trunk's `h.kv_row` is sharded; the caller supplies the draft width.
+    const std::uint64_t draft_row_bytes =
+        std::uint64_t{draft_kv_row} * sizeof(__half);
     const std::uint64_t mtp_kv_bytes =
-        std::uint64_t{h.mtp_position} * h.kv_row * sizeof(__half);
+        std::uint64_t{h.mtp_position} * draft_row_bytes;
     if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
-                "draft K cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
+                "draft K cache", draft_row_bytes, true) ||
         !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_kv_bytes,
-                "draft V cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
+                "draft V cache", draft_row_bytes, true) ||
         !region(
             mtp != nullptr ? mtp->h : nullptr,
             h.mtp_residual_valid ? std::uint64_t{h.hc_dim} * sizeof(float) : 0,
@@ -1587,7 +1590,7 @@ std::uint64_t Executor::SnapshotBytes(const Session& session,
   h.mtp_position = session.mtp_.position;
   h.mtp_residual_valid = session.mtp_.residual_valid;
   h.hidden_rows = hidden_rows;
-  return WalkSnapshot(h, nullptr,
+  return WalkSnapshot(h, nullptr, model_->draft_heads().AttentionKvDim(),
                       [](void*, std::uint64_t, std::uint64_t, const char*,
                          std::uint64_t, bool, bool) { return true; });
 }
@@ -1644,7 +1647,7 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
     pending->storage_ = std::move(storage);
     pending->payload_ = payload.data();
     std::uint64_t mutable_prefix = sizeof(SnapshotHeader);
-    (void)WalkSnapshot(h, nullptr,
+    (void)WalkSnapshot(h, nullptr, model_->draft_heads().AttentionKvDim(),
                        [&](void*, std::uint64_t offset, std::uint64_t bytes,
                            const char*, std::uint64_t row_bytes, bool, bool) {
                          if (row_bytes != 0)
@@ -1653,7 +1656,7 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
                          return true;
                        });
     std::uint64_t extra_bytes = 0;
-    (void)WalkSnapshot(h, nullptr,
+    (void)WalkSnapshot(h, nullptr, model_->draft_heads().AttentionKvDim(),
                        [&](void*, std::uint64_t offset, std::uint64_t bytes,
                            const char*, std::uint64_t row_bytes, bool, bool) {
                          if (row_bytes == 0 && offset >= mutable_prefix)
@@ -1689,7 +1692,7 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
   std::uint64_t extra_used = 0;
   const bool saved =
       WalkSnapshot(
-          h, &session,
+          h, &session, model_->draft_heads().AttentionKvDim(),
           [&](void* device, std::uint64_t offset, std::uint64_t bytes,
               const char*, std::uint64_t row_bytes, bool draft, bool pooled) {
             if (!session.CheckCancellation(error_msg))
@@ -1760,7 +1763,7 @@ std::uint64_t Executor::PrefillCheckpointBytes(const Session& session,
     h.hidden_rows =
         std::min(position - session.position_, options_.max_speculative);
   }
-  return WalkSnapshot(h, nullptr,
+  return WalkSnapshot(h, nullptr, model_->draft_heads().AttentionKvDim(),
                       [](void*, std::uint64_t, std::uint64_t, const char*,
                          std::uint64_t, bool, bool) { return true; });
 }
@@ -1817,7 +1820,7 @@ bool Executor::RestoreSnapshot(Session& session,
     return false;
   }
   if (h.payload_bytes != payload.size() ||
-      WalkSnapshot(h, nullptr,
+      WalkSnapshot(h, nullptr, model_->draft_heads().AttentionKvDim(),
                    [](void*, std::uint64_t, std::uint64_t, const char*,
                       std::uint64_t, bool, bool) { return true; }) !=
           payload.size()) {
@@ -1952,7 +1955,7 @@ bool Executor::RestoreSnapshot(Session& session,
   };
 
   if (WalkSnapshot(
-          h, &session,
+          h, &session, model_->draft_heads().AttentionKvDim(),
           [&](void* device, std::uint64_t offset, std::uint64_t bytes,
               const char* what, std::uint64_t row_bytes, bool draft,
               bool pooled) {
