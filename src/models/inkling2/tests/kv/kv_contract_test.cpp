@@ -84,11 +84,11 @@
 // Not covered: `swa = 1` (the sliding window's ring over WIN keys) — every
 // launch here is a global visit (the engine's AttnPrefill also serves window
 // visits, covered end-to-end by the 2,048-position kv_dtype_test) — and the
-// deep-prefill flash variants `attn_prefill_db<8, 32, REV>` / `<8, 32, false>`,
-// which AttnPrefill only selects from nq >= 512 queries, plus p0 >= 1,024 keys
-// for `<8, 32, false>` and p0 >= 12,288 for the reverse-depth one. Both are
-// compiled (the dispatch names them) and never selected here: a launch with
-// fewer queries runs the 64-query variant.
+// deep-prefill flash variants `attn_prefill_db<8, 32, REV, kKv>` (including
+// the Q6_0 dispatch group), which AttnPrefill only selects from nq >= 512
+// queries, plus p0 >= 1,024 keys for REV = false and p0 >= 12,288 for
+// REV = true. All are compiled (the dispatch names them) and never selected
+// here: a launch with fewer queries runs the 64-query variant.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 

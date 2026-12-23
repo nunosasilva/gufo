@@ -44,7 +44,7 @@ struct Args {
   std::uint32_t ctx = 0;
   // The fp16 storage is the reference these dumps are compared against; the
   // model's shipping default is Q8_0, which --kv-dtype q8_0 selects, and
-  // --kv-dtype q6_0 selects the 6-bit prototype storage.
+  // --kv-dtype q6_0 selects the opt-in Q6_0 storage.
   gufo::models::inkling2::KvDtype kv_dtype =
       gufo::models::inkling2::KvDtype::kF16;
 };

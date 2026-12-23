@@ -304,7 +304,7 @@ and the Q8_0 reference (re-run at 2,048 in the same session; the 512 row is the
 December 23, 2026) reproduces every cell of the table, the 200,704- and
 1,048,576-token state bytes, `inkling2_cache_test --draft` for `q6_0` and
 `q8_0`, `inkling2_spec_test --draft` for both, the contract test for both
-storages and the f16 oracle hashes below:
+storages and the f16 oracle hashes above:
 
 | n | Storage | Top-1 agreement | KL mean | KL max | Greedy |
 | ---: | --- | ---: | ---: | ---: | --- |
@@ -319,11 +319,13 @@ noise at that sample size). The greedy split point is reported, not gated. All
 runs checked 8,192 prompt blocks and 3 x 512 decode blocks: every non-zero
 block saturated at the code top, 0 all-zero.
 
-At the same 40.6% row footprint, the Q4 mix (`q8_0` K + `q4_0` V: 1,088 + 576 =
-1,664 B per token visit, the same as Q6_0's two 832 B rows) is far worse: at
-2,048 positions it reads 93.51% top-1 with mean KL 4.709e-2 (max 3.209e-1,
-greedy 7/64), and `q4_0` alone 93.31% / 5.425e-2. Q6_0 is 3.8 to 4.4 times lower
-KL and 2.6 to 2.8 pp higher top-1 there.
+On the separate Q4 work (`feat/inkling2-kv-q4` / `rebase/inkling2-q4`, not part
+of this branch, so `q4_0` is refused here), the Q4 mix (`q8_0` K + `q4_0` V:
+1,088 + 576 = 1,664 B per token visit, the same 40.6% footprint as Q6_0's two
+832 B rows) is far worse: at 2,048 positions it reads 93.51% top-1 with mean
+KL 4.709e-2 (max 3.209e-1, greedy 7/64), and `q4_0` alone (1,152 B = 28.1% of
+f16) 93.31% / 5.425e-2. Q6_0 is 3.8 to 4.4 times lower KL and 2.6 to 2.8 pp
+higher top-1 there.
 
 State bytes (`inkling2_kv_dtype_test --bytes-only`):
 
@@ -333,7 +335,9 @@ State bytes (`inkling2_kv_dtype_test --bytes-only`):
 | 1,048,576 (native) | 33.098 GiB | 17.585 GiB | **13.449 GiB** (14,440,512,488 B) |
 
 The 200,704 figure is 40.8% of f16 and 76.3% of q8_0; at 1,048,576 it is 40.6%
-of f16 and byte-equal to the q8_0/q4_0 row pair. Per token the eight visits x
+of f16 and has the same 1,664 B row-pair width as q8_0/q4_0 (the separate Q4
+branch reports 13.48 GiB at capacity 1,048,640, whose page rounding differs).
+Per token the eight visits x
 two planes x 832 B = 13,312 B (13 KiB against 17 KiB q8_0 and 32 KiB f16); the
 measured state adds the window rings, fixed state and 2 MiB page rounding (the
 unrounded row arithmetic at 200,704 is 2.937 GiB; the page-rounded state is

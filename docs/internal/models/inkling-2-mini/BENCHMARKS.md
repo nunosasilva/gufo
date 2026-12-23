@@ -523,9 +523,9 @@ in both prefill and `--single` modes. The table was re-measured on `5b58d311`
 10.1) and the `1f7792ba` fill are superseded. The token stream is not in the
 repository (MoE routing makes absolute rates stream-dependent; both storages
 are always measured on one stream).
-The fp16 rows of the change run main's code path unchanged: every Q8_0
-addition is a compile-time `if constexpr (Q8)`/`template<bool Q8>` branch,
-`false` here, which the `5b58d311` and `f03b85cd` oracle comparisons at 512
+The fp16 rows of the change run main's code path unchanged: every Q8_0/Q6_0
+addition is a compile-time `template<KvDtype kKv>`/`if constexpr` dispatch,
+`kF16` here, which the `5b58d311` and `f03b85cd` oracle comparisons at 512
 positions (prefill and `--single`, `7c1dd1e3…` / `a5f96f9b…`) and the
 second-machine comparison below confirm by finding `--kv-dtype f16` dumps
 byte-identical to the base's.
@@ -691,8 +691,8 @@ percent are not resolved.
 | 131,072 | -8.0% | -3.3% | +30.7% | +5.2% |
 | 200,000 | -8.4% | -3.7% | +44.2% | +6.3% |
 
-Unlike Qwen4 (where `q6_0` is a wash), `q6_0` gains real deep-decode speed over
-`q8_0` on Inkling: +5.2% at 131,072 and +6.3% at 200,000 tokens, a wash at
+Unlike Qwen4's Q6_0 work (on its separate branch, where `q6_0` is a wash),
+`q6_0` gains real deep-decode speed over `q8_0` on Inkling: +5.2% at 131,072 and +6.3% at 200,000 tokens, a wash at
 32,768 (+0.1%) and -1.1% at 2,048, consistent with K/V-bandwidth-bound deep
 decode and the 23.5% smaller row (832 against 1,088 B). It pays 2.4-3.7% prefill
 against `q8_0` at depth (32,768-200,000; equal at 2,048) and stays 7.4-8.4%
