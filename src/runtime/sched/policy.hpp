@@ -26,8 +26,8 @@ inline constexpr std::size_t kPrefillUnitTokens = 512;
 /// up to the profile's maximum and one group per unit of the pass's tokens.
 /// Measured on gfx1151 against a 250 ms target over 2,048-131,072-token
 /// prompts beside one and four decoders: on `5b58d311` 200 ms costs a served
-/// prompt 0.7-3.4% of its wall in the long cells and gives the decoders
-/// beside it 3-13% more tokens during the pass (the 2,048-token cells read
+/// prompt 0.7-3.4% of its wall and gives the decoders beside it 3-13% more
+/// tokens during the pass in the long cells (the 2,048-token cells read
 /// +24-31% over wider spreads), with the longest wait falling 6.5-31%; the
 /// original pre-rebase sweep read 0-4.5%, 14-27% and 11-25%. The next rung,
 /// 167 ms, costs 10-15% in two measured cells
