@@ -83,12 +83,14 @@
 //
 // Not covered: `swa = 1` (the sliding window's ring over WIN keys) — every
 // launch here is a global visit (the engine's AttnPrefill also serves window
-// visits, covered end-to-end by the 2,048-position kv_dtype_test) — and the
-// deep-prefill flash variants `attn_prefill_db<8, 32, REV, kKv>` (including
-// the Q6_0 dispatch group), which AttnPrefill only selects from nq >= 512
-// queries, plus p0 >= 1,024 keys for REV = false and p0 >= 12,288 for
-// REV = true. All are compiled (the dispatch names them) and never selected
-// here: a launch with fewer queries runs the 64-query variant.
+// visits, and the 12,888-position cache test wraps the window rings end to
+// end; the 2,048-position kv_dtype_test exercises window masking without
+// wrapping) — and the deep-prefill flash variants
+// `attn_prefill_db<8, 32, REV, kKv>` (including the Q6_0 dispatch group),
+// which AttnPrefill only selects from nq >= 512 queries, plus p0 >= 1,024 keys
+// for REV = false and p0 >= 12,288 for REV = true. All are compiled (the
+// dispatch names them) and never selected here: a launch with fewer queries
+// runs the 64-query variant.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -261,10 +263,10 @@ Q6Row EncodeQ6Row(const float* values) {
   return row;
 }
 
-// The encoded-rows check: every non-zero 32-value block of a row must peak at
-// the range top (127 for Q8_0, 31 for Q6_0). A block may instead peak one step
-// lower when its scale is subnormal (too few mantissa bits for the identity —
-// the model's K/V rows are O(1)).
+// The encoded-rows check: every non-zero 32-value block with a normal scale
+// must peak at the range top (127 for Q8_0, 31 for Q6_0). A subnormal scale
+// has too few mantissa bits to force the peak and is skipped (the model's K/V
+// rows are O(1)).
 void EncodeCheck(const Q8Row& plane, long* blocks, long* saturated) {
   for (std::size_t b = 0; b < i2::kKvQ8Blocks; ++b) {
     const auto* q = reinterpret_cast<const std::int8_t*>(plane.bytes.data() +
@@ -276,9 +278,10 @@ void EncodeCheck(const Q8Row& plane, long* blocks, long* saturated) {
       continue;
     const auto* scales =
         reinterpret_cast<const std::uint16_t*>(plane.bytes.data());
-    const bool subnormal = ((scales[b] >> 10) & 0x1FU) == 0;
     ++(*blocks);
-    if (amax == 127 || (subnormal && amax == 126)) {
+    if (((scales[b] >> 10) & 0x1FU) == 0)
+      continue;
+    if (amax == 127) {
       ++(*saturated);
       continue;
     }
@@ -304,9 +307,10 @@ void EncodeCheck(const Q6Row& plane, long* blocks, long* saturated) {
       continue;
     const auto* scales =
         reinterpret_cast<const std::uint16_t*>(plane.bytes.data());
-    const bool subnormal = ((scales[b] >> 10) & 0x1FU) == 0;
     ++(*blocks);
-    if (amax == 31 || (subnormal && amax == 30)) {
+    if (((scales[b] >> 10) & 0x1FU) == 0)
+      continue;
+    if (amax == 31) {
       ++(*saturated);
       continue;
     }
@@ -463,8 +467,8 @@ struct Harness {
       }
     }
     std::printf(
-        "cache %s: %d rows, %ld non-zero blocks, %ld peak at the range top, "
-        "%ld at the subnormal step below\n",
+        "cache %s: %d rows, %ld non-zero blocks, %ld normal-scale blocks peak "
+        "at the range top, %ld subnormal-scale skipped\n",
         Name(storage).c_str(), cache_rows, blocks, saturated,
         blocks - saturated);
     k16_host = pk.shadow;
@@ -1482,12 +1486,14 @@ WriterRows RunWriter(const WriterCase& c, const WriterInputs& in,
   Dev<int> rid(static_cast<std::size_t>(in.n));
   if (c.capture) {
     capd.Put(std::vector<float>(capn, 0.0f));
-    // j = min(t, 1): a legal per-row index (j <= t) that differs from tk for
-    // the tokens past the first.
-    std::vector<int> ri(static_cast<std::size_t>(in.n));
-    for (int t = 0; t < in.n; ++t)
-      ri[static_cast<std::size_t>(t)] = c.ri ? std::min(t, 1) : 0;
-    rid.Put(ri);
+    if (c.ri) {
+      // j = min(t, 1): a legal per-row index (j <= t) that differs from tk
+      // for the tokens past the first.
+      std::vector<int> ri(static_cast<std::size_t>(in.n));
+      for (int t = 0; t < in.n; ++t)
+        ri[static_cast<std::size_t>(t)] = std::min(t, 1);
+      rid.Put(ri);
+    }
   }
   const Dev<float> k(in.k), v(in.v);
   const int kvd = static_cast<int>(st);
@@ -1530,7 +1536,7 @@ WriterRows RunWriter(const WriterCase& c, const WriterInputs& in,
     a.ld = static_cast<int>(kRow);
     a.ldd = 32;
     a.cap = c.capture ? capd.p : nullptr;
-    a.ri = c.capture ? rid.p : nullptr;
+    a.ri = c.capture && c.ri ? rid.p : nullptr;
     a.kv_dtype = kvd;
     i2::fast::KvPrep(s, a, in.n);
   } else {
@@ -1633,7 +1639,15 @@ bool CheckWritten(const char* label, i2::KvDtype st, const std::uint8_t* row,
           std::fmax(amax, std::fabs(__half2float(ref[b * i2::kKvQ8Block + i])));
     const float d = __half2float(scales[b]);
     const float want = amax / div;
-    const float drel = std::fabs(d - want) / (want > 0.0f ? want : 1.0f);
+    if (want == 0.0f) {
+      if (d != 0.0f) {
+        std::printf("FAIL %s block=%zu: nonzero scale %g for zero amax\n",
+                    label, b, d);
+        return false;
+      }
+      continue;
+    }
+    const float drel = std::fabs(d - want) / want;
     if (!(drel <= kWriterScaleTol)) {
       std::printf(
           "FAIL %s block=%zu: stored scale %g, but the fp16 block amax %g / "
@@ -1813,7 +1827,9 @@ bool WriterPhase(i2::KvDtype st, bool verbose) {
 // expectations are checked explicitly. Decoding a row with DecodeValue and
 // writing it again reproduces the row bit for bit on every crafted row; the
 // readers' one-f16-rounding decode does the same on the dedicated
-// power-of-two-scale row.
+// power-of-two-scale row. Those edge rows go through the host decoder and
+// writer; the GPU reader kernels are compared on the normal cache in
+// ReaderPhase.
 
 enum : std::size_t {
   kCraftNonFinite = 0,  // row 0: non-finite blocks

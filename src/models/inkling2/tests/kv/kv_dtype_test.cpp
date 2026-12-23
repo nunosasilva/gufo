@@ -5,9 +5,10 @@
 //                           [--kv-dtype q8_0|q6_0]
 //
 // 1. Qualifies the persistent K/V rows the selected quantized session stores:
-//    every 32-value block whose values are not all zero must quantize its
+//    every non-zero 32-value block with a normal scale must quantize its
 //    largest value to the code range top (+-127 for Q8_0, d = amax/127; +-31
-//    for Q6_0, d = amax/31), every scale must be finite and non-negative, and
+//    for Q6_0, d = amax/31); a subnormal scale is too coarse for that identity
+//    and is not peak-gated. Every scale must be finite and non-negative, and
 //    the blocks of a row must be laid out at the byte offsets kv_layout.hpp
 //    documents. That catches a wrong scale index, group or stride without
 //    needing the engine's fp32 K/V.
@@ -144,12 +145,13 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
           // d = amax/127 (q8_0) or amax/31 (q6_0) rounds the block's largest
           // value to the range top. A mis-indexed scale or group cannot
           // satisfy this for every block. A subnormal d keeps too few
-          // mantissa bits for that identity (ggml Q8_0 shares this), so the
-          // peak only has to be the top or one below it there; the model's
+          // mantissa bits for that identity (ggml Q8_0 shares this), so a
+          // block with a subnormal scale is not peak-checked; the model's
           // K/V rows are O(1), far above that.
           const int top = dtype == i2::KvDtype::kQ8_0 ? 127 : 31;
-          const bool subnormal = ((bits >> 10) & 0x1FU) == 0;
-          if (amax != top && !(subnormal && amax == top - 1)) {
+          if (((bits >> 10) & 0x1FU) == 0)
+            continue;
+          if (amax != top) {
             *why = "block " + std::to_string(b) + " of visit " +
                    std::to_string(visit) + " row " + std::to_string(first + r) +
                    " peaks at |q| = " + std::to_string(amax) + ", not " +
