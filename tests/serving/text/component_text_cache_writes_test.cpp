@@ -185,7 +185,7 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
     const auto log = CaptureCacheLog([&] {
       auto runner = std::make_shared<SharedRunner>();
       runner->gate.reset();
-      runner->piece_delay = std::chrono::milliseconds(1);
+      runner->piece_delay = std::chrono::milliseconds(10);
       runner->rows_per_chunk = 64;
       runner->row_backing_bytes = 64 * sizeof(cache::Token);
       ComponentTextCache cache(runner, 2, 1 << 24, disk2, false, 0, false);
@@ -203,6 +203,7 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
                                        prompt2));
       auto snapshot = lease->Capture();
       assert(snapshot);
+      const auto captured = std::chrono::steady_clock::now();
       assert(lease->PublishSnapshot(prompt2, std::move(snapshot), false) == 0);
       const auto pending = cache.PendingPublication(prompt2, {});
       assert(pending && pending->checkpoint_id);
@@ -212,16 +213,29 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
       lease.reset();
       assert(account->SetNeed(1000));
       assert(ledger.ChargeableBytes() == kPage);
-      // The write keeps copying pieces past a 10 ms no-progress window.
+      // The write keeps copying pieces past a 100 ms no-progress window:
+      // wait until the frontier is older than the window, then until a fresh
+      // piece starts so the queue is demonstrably progressing right before
+      // reclaim is asked (allowing a loaded host much more jitter than the
+      // 10 ms piece delay).
+      constexpr auto kWriteWait = std::chrono::milliseconds(100);
       const auto copied =
           std::chrono::steady_clock::now() + std::chrono::seconds(5);
       while (runner->copies->load(std::memory_order_relaxed) == 0 &&
              std::chrono::steady_clock::now() < copied)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       assert(runner->copies->load(std::memory_order_relaxed) != 0);
-      std::this_thread::sleep_for(std::chrono::milliseconds(15));
-      assert(!cache.ReclaimState(4 * kPage, other, nullptr,
-                                 std::chrono::milliseconds(10)));
+      const auto past_window = captured + kWriteWait + kWriteWait / 2;
+      while (std::chrono::steady_clock::now() < past_window)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      const auto before = runner->copies->load(std::memory_order_relaxed);
+      const auto progressed =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (runner->copies->load(std::memory_order_relaxed) == before &&
+             std::chrono::steady_clock::now() < progressed)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(runner->copies->load(std::memory_order_relaxed) != before);
+      assert(!cache.ReclaimState(4 * kPage, other, nullptr, kWriteWait));
       assert(account->mapped_bytes() == 5 * kPage);
       assert(ledger.ChargeableBytes() == 2 * kPage);
       assert(cache.PendingPublication(prompt2, {}, pending->checkpoint_id));
@@ -340,8 +354,8 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
       auto runner = std::make_shared<SharedRunner>();
       runner->gate.reset();
       runner->piece_delay = std::chrono::milliseconds(2);
-      runner->rows_per_chunk = 64;
-      runner->row_backing_bytes = 64 * sizeof(cache::Token);
+      runner->rows_per_chunk = 32;
+      runner->row_backing_bytes = 32 * sizeof(cache::Token);
       ComponentTextCache cache(runner, 2, 1 << 24, disk4, false, 0, false);
       assert(cache.shared_state());
       auto lease = cache.Acquire(prompt4, {}, {}, true, 0, true, true,
@@ -370,7 +384,7 @@ TEST_CASE("SharedStateReclaimWaitsForDiskWrites") {
              std::chrono::steady_clock::now() < probe)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       assert(runner->copies->load(std::memory_order_relaxed) != 0);
-      constexpr auto kWait = std::chrono::milliseconds(10);
+      constexpr auto kWait = std::chrono::milliseconds(20);
       const auto hold = kWait * ComponentTextCache::kStateWriteHoldSteps;
       // Inside the hold window the queue's 2 ms pieces keep the write
       // progressing, so reclaim still defers.
