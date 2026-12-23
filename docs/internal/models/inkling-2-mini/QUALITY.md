@@ -296,7 +296,7 @@ overflow.
 
 Measured on `5b58d311` with ROCm `/opt/rocm/core-10.2` (December 16, 2026),
 pre-`f03b85cd` code commit `a8459860` (rebased as `054d8804`: the Q6_0
-prototype with the mixed-NaN rule fixed and the row-format contract phase),
+storage with the mixed-NaN rule fixed and the row-format contract phase),
 model UD-Q4_K_XL,
 `inkling2_kv_dtype_test --model GGUF --ids ids.bin --decode 64 --kv-dtype q6_0`
 and the Q8_0 reference (re-run at 2,048 in the same session; the 512 row is the

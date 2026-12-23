@@ -1645,6 +1645,12 @@ bool CheckWritten(const char* label, i2::KvDtype st, const std::uint8_t* row,
                     label, b, d);
         return false;
       }
+      for (std::size_t i = 0; i < i2::kKvQ8Block; ++i)
+        if (StoredQuant(row, st, b * i2::kKvQ8Block + i) != 0) {
+          std::printf("FAIL %s block=%zu: zero-amax block has a nonzero code\n",
+                      label, b);
+          return false;
+        }
       continue;
     }
     const float drel = std::fabs(d - want) / want;

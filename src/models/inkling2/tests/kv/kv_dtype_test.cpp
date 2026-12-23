@@ -109,7 +109,7 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
                      i2::KvDtype dtype, std::string* why) {
   const std::size_t row_bytes = i2::KvRowBytes(dtype);
   std::vector<std::byte> buf(row_bytes * rows);
-  long blocks = 0, saturated = 0, zero = 0;
+  long blocks = 0, saturated = 0, zero = 0, subnormal = 0;
   for (std::uint32_t visit = 0; visit < i2::kVisits; ++visit) {
     for (const bool value : {false, true}) {
       if (!i2::SessionStateAccess::Global(s, visit))
@@ -149,8 +149,10 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
           // block with a subnormal scale is not peak-checked; the model's
           // K/V rows are O(1), far above that.
           const int top = dtype == i2::KvDtype::kQ8_0 ? 127 : 31;
-          if (((bits >> 10) & 0x1FU) == 0)
+          if (((bits >> 10) & 0x1FU) == 0) {
+            ++subnormal;
             continue;
+          }
           if (amax != top) {
             *why = "block " + std::to_string(b) + " of visit " +
                    std::to_string(visit) + " row " + std::to_string(first + r) +
@@ -165,8 +167,8 @@ bool CheckStoredRows(i2::Session& s, std::size_t first, std::size_t rows,
   }
   std::printf(
       "rows: %ld blocks checked, %ld saturated at the range top, "
-      "%ld all-zero\n",
-      blocks, saturated, zero);
+      "%ld all-zero, %ld subnormal skipped\n",
+      blocks, saturated, zero, subnormal);
   if (blocks == zero) {
     *why = "no non-zero block in rows [" + std::to_string(first) + ", " +
            std::to_string(first + rows) + "): the rows were not written";

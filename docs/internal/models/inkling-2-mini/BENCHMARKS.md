@@ -692,8 +692,9 @@ percent are not resolved.
 | 200,000 | -8.4% | -3.7% | +44.2% | +6.3% |
 
 Unlike Qwen4's Q6_0 work (on its separate branch, where `q6_0` is a wash),
-`q6_0` gains real deep-decode speed over `q8_0` on Inkling: +5.2% at 131,072 and +6.3% at 200,000 tokens, a wash at
-32,768 (+0.1%) and -1.1% at 2,048, consistent with K/V-bandwidth-bound deep
+`q6_0` gains real deep-decode speed over `q8_0` on Inkling: +5.2% at
+131,072 and +6.3% at 200,000 tokens, a wash at 32,768 (+0.1%) and -1.1% at
+2,048, consistent with K/V-bandwidth-bound deep
 decode and the 23.5% smaller row (832 against 1,088 B). It pays 2.4-3.7% prefill
 against `q8_0` at depth (32,768-200,000; equal at 2,048) and stays 7.4-8.4%
 behind f16 prefill from 32,768 on. `q6_0` is a capacity option with a modest
