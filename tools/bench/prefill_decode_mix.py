@@ -6,12 +6,13 @@ measurement depends on the server's prefill cadence, so start it the way the
 numbers in `docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md` were taken:
 
   gufo serve llm --model <shard 1>.gguf --served-model-name qwen4 \
-    --sessions 8 --context 200704 --speculative mtp \
+    --sessions 8 --context 200704 --kv-dtype q8_0 --speculative mtp \
     --think off --max-pending-per-client 8 --cache-ram-bytes 2147483648 \
     --port 8080
 
-(The Qwen4 numbers were measured with `--kv-dtype q8_0`, where that model
-provides the option.)
+(The Qwen4 numbers require `--kv-dtype q8_0` from the Qwen4 Q8_0 K/V branch;
+this branch's Qwen4 provider has no such option and runs f16, so the numbers
+below are the historical protocol reference, not a local reproduction.)
 
 then measure one cell per (decoder count, cold-prefill size):
 

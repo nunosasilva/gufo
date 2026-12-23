@@ -570,8 +570,8 @@ matters more than the bandwidth one.
 Decode is what the storage buys: at 200,000 tokens the eight global-attention
 visits read 6.55 GB of fp16 K/V per token and 3.48 GB quantized, and the
 measured token time falls from 51.1 to 38.4 ms. Prefill pays for it at every
-depth: 3 to 5% slower with Q8_0 (medians -2.8% at 2,048, -4.3% at 32,768, -4.6%
-at 131,072, -5.1% at 200,000), the dequantize in the tile load.
+depth: 2.8 to 5.1% slower with Q8_0 (medians -2.8% at 2,048, -4.3% at 32,768,
+-4.6% at 131,072, -5.1% at 200,000), the dequantize in the tile load.
 
 Memory the engine claims (`Engine::session_bytes`, what the runner multiplies
 by `--sessions`), one session:

@@ -618,6 +618,10 @@ December 16, 2026; the 167 ms rung and the earlier ladder below are the
 December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36`,
 `5b58d311` or `f03b85cd`.
 
+These Qwen4 cadence measurements were taken on the Qwen4 Q8_0 K/V feature
+branch with `--kv-dtype q8_0` (not present in this branch's Qwen4 build, which
+runs f16); the scheduler policy itself is shared.
+
 ### Re-measured on 5b58d311 (December 16, 2026, ROCm 10.2)
 
 Two binaries built from `109959fc` (pre-`f03b85cd`; rebased as `425a268b`)

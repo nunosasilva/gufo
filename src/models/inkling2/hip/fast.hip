@@ -1616,11 +1616,12 @@ __device__ __forceinline__ __half q8_scale(float amax) {
   // amax * (1/127) is clamped before rounding to f16: 127 * kKvQ8MaxScale
   // stays below f16's largest finite value, so a block wide enough to saturate
   // decodes finite instead of overflowing to inf/NaN in q8_pair's f16
-  // multiply. Above amax ~8.3e6 the quotient itself overflows f16, so rounding
-  // first would also zero the block. It also keeps the product an f32 value:
-  // without a consumer the compiler contracts the multiply into the half
-  // conversion (two roundings), which moves a block's stored scale by up to
-  // one ulp.
+  // multiply. Above amax ~8.3e6 the quotient itself overflows f16; rounding
+  // first would store an infinite scale, and while q8_quant zeroes the quants
+  // there, the reader's 0 * inf is NaN. It also keeps the product an f32
+  // value: without a consumer the compiler contracts the multiply into the
+  // half conversion (two roundings), which moves a block's stored scale by up
+  // to one ulp.
   return __float2half(fminf(kKvQ8MaxScale, amax * kQ8Inv127));
 }
 __device__ __forceinline__ uint32_t q8_quant(float x, float d) {
