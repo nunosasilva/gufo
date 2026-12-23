@@ -432,8 +432,9 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 
 ## Q8_0 K/V cache
 
-Re-measured on `5b58d311` at `425a268b` with ROCm 10.2 on December 16, 2026
-(not re-measured on `f03b85cd`) on this host
+Re-measured on `5b58d311` at `109959fc` (pre-`f03b85cd`; rebased as
+`425a268b`) with ROCm 10.2 on December 16, 2026 (not re-measured on
+`f03b85cd`) on this host
 (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
 UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
 `-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four repetitions;
@@ -448,12 +449,14 @@ three runs); the three logged invocations per storage are the table below.
 | 200,000 | 2,709 ± 16 | 2,545 ± 9 (−6.0%) | 56.9 ± 0.7 | 56.1 ± 0.5 (−1.5%) |
 
 This session reads −3.5% at depth 0 and −6.0% at 200,000; the later
-three-storage session (`## Q6_0 K/V cache`, at `ab826a4f`) reads −4.4% and
-−6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
+three-storage session (`## Q6_0 K/V cache`, at `cfd8c6df`, pre-`f03b85cd`,
+rebased as `ab826a4f`) reads −4.4% and −6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
 same-base sessions, while the 200,000-token figure agrees within 0.1 pp.
 
 The f16 and q8_0 prefill columns are both 4–8% lower than the `adb90a36`
-re-measure (taken on ROCm 10.1), while decode is 0.3–3.6% higher; the
+re-measure (December 15, 2026, ROCm 10.1, pre-`5b58d311`, not tabulated here:
+pp2048 f16/q8_0 3,596/3,522 tok/s at depth 0 and 2,844/2,652 at 200,000,
+tg64 61.3/60.5 and 54.9/55.9), while decode is 0.3–3.6% higher; the
 paired q8_0/f16 differences are the storage cost. The shallow q8_0 decode mean
 is 2.1% lower (`60.7` against `62.0`), with f16's four runs 61.6–62.4 tok/s and
 q8_0's 59.6–61.6: the best q8_0 run meets the worst f16 one, so the shallow
@@ -461,7 +464,9 @@ loss is about 2% and the spread almost spans it. At 200,000 tokens the four
 q8_0 runs read 55.4, 56.0, 56.4 and 56.5 tok/s against f16's 55.9, 57.2, 57.3
 and 57.3, so those ranges overlap and the deep decode difference is not
 separated either (the mean is 1.5% lower here, and it was 1.7% higher on
-`adb90a36`); the earlier 2–3% deep decode loss still does not reproduce. The
+`adb90a36`; the initial December 12 run on the pre-`adb90a36` branch read
+54.9 against 56.6 tok/s, −3.0%, and neither re-measure reproduces that deep
+decode loss). The
 mechanism is still the same per-key-tile staging described below: a deeper
 context reads more tiles, though the indexer's extent bounds how many a decode
 step reads, so any loss stays small beside the prefill cost. In the prefill
@@ -503,8 +508,8 @@ eight-user row is the cell that exercises
 `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
 the single-session means above. The spread is larger than the differences: the
-same f16 two-user cell read 86.4 in the previous run of this script and 90.7
-here, a 5% swing with no code change on that path, so no cell here separates
+same f16 two-user cell read 86.4 in the initial pre-`adb90a36` run of this
+script and 90.7 here, a 5% swing with no code change on that path, so no cell here separates
 the two storages and the 200,000-token single-session column above is the one
 to read.
 
@@ -541,8 +546,8 @@ per 512-value row instead of 544 B as q8_0 or 1,024 B as f16 (32-value blocks,
 one fp16 scale per block; `src/families/qwen/qwen4exp_engine/kv_layout.hpp`).
 From the same row widths the engine allocates, a full 200,704-token session's
 K/V is **1.555 GiB** as q6_0 against 2.034 GiB as q8_0 and 3.828 GiB as f16,
-and at the native 1,048,576-token context it is 8.125 GiB against 10.625 GiB
-and 20.0 GiB.
+and at the 1,048,576-token context (4× YaRN scaling beyond the 262,144-token
+native context) it is 8.125 GiB against 10.625 GiB and 20.0 GiB.
 
 | Context | f16 K/V | q8_0 K/V | q6_0 K/V |
 | ---: | ---: | ---: | ---: |
@@ -560,8 +565,9 @@ session reserves 2,146 MiB as q6_0 against 2,666 MiB as q8_0, the 520 MiB
 difference being the 490 MiB row saving plus page rounding (a 4,096-token
 q6_0 session reserves 70 MiB).
 
-Re-measured on `5b58d311` at `ab826a4f` with ROCm 10.2 on December 16, 2026
-(not re-measured on `f03b85cd`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
+Re-measured on `5b58d311` at `cfd8c6df` (pre-`f03b85cd`; rebased as
+`ab826a4f`) with ROCm 10.2 on December 16, 2026 (not re-measured on
+`f03b85cd`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
 `performance`, UD-Q4_K_XL, the same protocol as the q8_0 table: three
 `gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
 `-d 0`, one `-d 200000` — so each cell is four runs; means and standard
@@ -614,7 +620,8 @@ December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36`,
 
 ### Re-measured on 5b58d311 (December 16, 2026, ROCm 10.2)
 
-Two binaries built from `425a268b` differ only in `kTargetDecoderWait`
+Two binaries built from `109959fc` (pre-`f03b85cd`; rebased as `425a268b`)
+differ only in `kTargetDecoderWait`
 (250 vs 200 ms; `kShortPassDecoderWait` stays 250 ms). Measured with
 `tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V, MTP, 8
 sessions, `--think off`, `--max-pending-per-client 8`,

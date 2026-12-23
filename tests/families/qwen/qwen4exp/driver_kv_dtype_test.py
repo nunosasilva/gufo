@@ -68,7 +68,7 @@ def run(command, model, kv_dtype):
 def extra(command):
     if command == "prompt":
         return ["--raw", "--prompt", "hi", "--max-tokens", "1"]
-    if command == "serve":
+    if command == "serve llm":
         return ["--no-download"]
     return []
 
