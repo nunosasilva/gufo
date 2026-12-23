@@ -1403,13 +1403,11 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
 #pragma unroll
     for (std::uint32_t j = 0; j < kVRegs; ++j) {
       if constexpr (kKv == KvDtype::kQ8_0) {
-        dst[j] =
-            live ? KvQ8Load8Half(row, kKvWidth, kv_off + v_slice + (j * 8))
-                 : make_uint4(0u, 0u, 0u, 0u);
+        dst[j] = live ? KvQ8Load8Half(row, kKvWidth, kv_off + v_slice + (j * 8))
+                      : make_uint4(0u, 0u, 0u, 0u);
       } else if constexpr (kKv == KvDtype::kQ6_0) {
-        dst[j] =
-            live ? KvQ6Load8Half(row, kKvWidth, kv_off + v_slice + (j * 8))
-                 : make_uint4(0u, 0u, 0u, 0u);
+        dst[j] = live ? KvQ6Load8Half(row, kKvWidth, kv_off + v_slice + (j * 8))
+                      : make_uint4(0u, 0u, 0u, 0u);
       } else {
         dst[j] = live ? *reinterpret_cast<const uint4*>(
                             row + (((kv_off + v_slice + (j * 8)) * 2)))
@@ -1831,11 +1829,11 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
       constexpr KvDtype kKv = decltype(kind)::value;
       const dim3 grid(n_tokens, 128 / (kThreads / 32) + heads + kv_heads);
       const auto launch = [&]<bool kYarn>() {
-        hipLaunchKernelGGL(
-            (PrepareAttentionKernel<1, kYarn, false, true, kKv>), grid,
-            dim3(kThreads), 0, stream, packed, stride, q_gamma, k_gamma, q,
-            gate, k_cache, v_cache, heads, kv_heads, d, rotary_dim, start_pos,
-            theta, eps, rope, yarn, keys);
+        hipLaunchKernelGGL((PrepareAttentionKernel<1, kYarn, false, true, kKv>),
+                           grid, dim3(kThreads), 0, stream, packed, stride,
+                           q_gamma, k_gamma, q, gate, k_cache, v_cache, heads,
+                           kv_heads, d, rotary_dim, start_pos, theta, eps, rope,
+                           yarn, keys);
       };
       if (yarn.enabled)
         launch.template operator()<true>();
@@ -1984,8 +1982,8 @@ void Attention(const float* q, const void* k_cache, const void* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists, std::uint32_t* counts,
                std::uint32_t list_capacity, std::uint32_t dense_extent,
-               int kv_dtype, bool lists_ready, const float* gate,
-               void* gated_q8) {
+               bool lists_ready, const float* gate, void* gated_q8,
+               int kv_dtype) {
   CheckKvDtype(kv_dtype);
   if (d != 256 || kv_heads == 0 || !KvQ6Aligned(kv_heads * d)) {
     return;  // written for 256-wide heads and 64-aligned Q6_0 rows
@@ -2073,12 +2071,11 @@ static void LaunchWmmaCausalAttention(const float* q, const float* gate,
     const dim3 grid(
         (n_tokens + kPackedQueries - 1) / kPackedQueries - first_group,
         kKvHeads);
-    hipLaunchKernelGGL((WmmaCausalAttentionKernel<kPackedQueries, kWmmaKeys,
-                                                  true, kQueryHeads, kKvHeads,
-                                                  kKv>),
-                       grid, dim3(kThreads), 0, stream, q, gate, k_cache,
-                       v_cache, mask, mask_words, out, start_pos, n_tokens,
-                       first_group);
+    hipLaunchKernelGGL(
+        (WmmaCausalAttentionKernel<kPackedQueries, kWmmaKeys, true, kQueryHeads,
+                                   kKvHeads, kKv>),
+        grid, dim3(kThreads), 0, stream, q, gate, k_cache, v_cache, mask,
+        mask_words, out, start_pos, n_tokens, first_group);
     return;
   }
   const std::uint32_t first_group =
@@ -2086,11 +2083,11 @@ static void LaunchWmmaCausalAttention(const float* q, const float* gate,
   const dim3 grid(
       (n_tokens + kWmmaQueryRows - 1) / kWmmaQueryRows - first_group,
       kKvHeads * (kGqa / kWmmaHeads));
-  hipLaunchKernelGGL((WmmaCausalAttentionKernel<kWmmaQueryRows, kWmmaKeys,
-                                                false, kQueryHeads, kKvHeads,
-                                                kKv>),
-                     grid, dim3(kThreads), 0, stream, q, gate, k_cache, v_cache,
-                     mask, mask_words, out, start_pos, n_tokens, first_group);
+  hipLaunchKernelGGL(
+      (WmmaCausalAttentionKernel<kWmmaQueryRows, kWmmaKeys, false, kQueryHeads,
+                                 kKvHeads, kKv>),
+      grid, dim3(kThreads), 0, stream, q, gate, k_cache, v_cache, mask,
+      mask_words, out, start_pos, n_tokens, first_group);
 }
 
 bool WmmaCausalAttention(const float* q, const float* gate, const void* k_cache,
@@ -2124,12 +2121,12 @@ bool WmmaCausalAttention(const float* q, const float* gate, const void* k_cache,
                                             start_pos, stream, last_only);
     else if (heads == 24)
       LaunchWmmaCausalAttention<24, kWmmaKvHeads, kKv>(
-          q, gate, k_cache, v_cache, mask, mask_words, out, n_tokens,
-          start_pos, stream, last_only);
+          q, gate, k_cache, v_cache, mask, mask_words, out, n_tokens, start_pos,
+          stream, last_only);
     else
       LaunchWmmaCausalAttention<16, kWmmaKvHeads, kKv>(
-          q, gate, k_cache, v_cache, mask, mask_words, out, n_tokens,
-          start_pos, stream, last_only);
+          q, gate, k_cache, v_cache, mask, mask_words, out, n_tokens, start_pos,
+          stream, last_only);
   });
 }
 

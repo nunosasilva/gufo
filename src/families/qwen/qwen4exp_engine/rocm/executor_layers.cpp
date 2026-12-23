@@ -1696,12 +1696,12 @@ bool Executor::DefaultAttention(
                   16 ==
               0)
         raw_keys = {key.data, x, s.index_k, index_capacity};
-      prepared = PrepareAttention(
-          s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
-          s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
-          heads.attn_kv, heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
-          c.rms_eps, stream_, s.rope, prefill_phase, yarn_, s.kv_dtype,
-          raw_keys);
+      prepared = PrepareAttention(s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
+                                  l.attn_k_norm.f32(), s_.q, s_.attn_gate,
+                                  s.k_cache, s.v_cache, n_tokens, heads.attn,
+                                  heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                                  pos, c.rope_theta, c.rms_eps, stream_, s.rope,
+                                  prefill_phase, yarn_, s.kv_dtype, raw_keys);
       if (!prepared) {
         UnpackQGate(s_.qg, l.attn_qkv.rows, s_.q, s_.attn_gate, s_.k, s_.v,
                     n_tokens, heads.attn, heads.attn_dim, kv_row, stream_);
@@ -1961,9 +1961,8 @@ bool Executor::DefaultAttention(
       heads.attn, heads.attn_kv, heads.attn_dim, c.compress_ratio, stream_,
       split ? s_.attn_lists : nullptr, split ? s_.attn_counts : nullptr,
       c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
-      c.indexer_top_k, s.kv_dtype, lists_ready,
-      merge_gate ? s_.attn_gate : nullptr,
-      merge_gate ? s_.ctx_q8_1 : nullptr);
+      c.indexer_top_k, lists_ready, merge_gate ? s_.attn_gate : nullptr,
+      merge_gate ? s_.ctx_q8_1 : nullptr, s.kv_dtype);
   const std::size_t ctx_count = static_cast<std::size_t>(n_tokens) * q_dim;
   // A decode batch's output projection reads the gate's Q8_1 rows.
   if (merge_gate || (gate_q8 && SigmoidMulQ8_1(s_.ctx, s_.attn_gate, ctx_count,

@@ -912,9 +912,9 @@ void Attention(const float* q, const void* k_cache, const void* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
-               std::uint32_t dense_extent = 0, int kv_dtype = 0,
-               bool lists_ready = false, const float* gate = nullptr,
-               void* gated_q8 = nullptr);
+               std::uint32_t dense_extent = 0, bool lists_ready = false,
+               const float* gate = nullptr, void* gated_q8 = nullptr,
+               int kv_dtype = 0);
 
 /// One row of a decode batch's sparse attention: the session it belongs to
 /// and its index among that session's rows, so row `local` of the session is

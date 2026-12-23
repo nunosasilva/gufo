@@ -115,7 +115,6 @@ void CheckOptionsHelp() {
   }
 }
 
-
 // Pinned logit rows must never cost a session or a wide copy.
 void TestSelectSessionRows() {
   // `fixed` bytes per session beside 8 GiB of demand-mapped K/V, 1 MiB per
@@ -336,7 +335,6 @@ void TestSelectCopyRowsMatchesMainExhaustive() {
     }
   }
 }
-
 
 void TestKvDtypeOptions() {
   using Options = std::map<std::string, gufo::ext::OptionValue, std::less<>>;

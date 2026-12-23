@@ -490,8 +490,8 @@ void DecodeReader(std::uint32_t heads, qfn::KvDtype dtype) {
                      tokens, startb.get(), heads, kKvHeads, kDim, kRatio,
                      nullptr, use_lists ? listsb.get() : nullptr,
                      use_lists ? countsb.get() : nullptr,
-                     use_lists ? kRows / kRatio : 0, sparse ? 0 : kRows,
-                     run_dtype);
+                     use_lists ? kRows / kRatio : 0, sparse ? 0 : kRows, false,
+                     nullptr, nullptr, run_dtype);
         CheckHip(hipDeviceSynchronize(), "Attention");
         return Download(out, std::size_t{tokens} * q_width);
       };
@@ -1139,7 +1139,7 @@ void GuardChecks() {
   Refuses("Attention unknown storage", [] {
     q::Attention(nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, 1, 1,
                  nullptr, 24, 2, kDim, kRatio, nullptr, nullptr, nullptr, 0, 0,
-                 3);
+                 false, nullptr, nullptr, 3);
   });
   Refuses("AttentionBatch unknown storage", [] {
     const q::AttentionBatchTable table{nullptr, nullptr};
