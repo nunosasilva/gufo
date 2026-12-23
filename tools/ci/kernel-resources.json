@@ -1,6 +1,6 @@
 {
  "schema": "gufo.kernel-resources.v1",
- "note": "Made from the release preset binary (cmake --preset release, Nix dev shell, AMD clang 24) at 031a0580 plus the tests-p0b changes. 85 allowances carry over from the b722a61 file (84 of them renamed from qfn_mmq to qwen4exp_mmq, none larger); 79 accrued while no CI job ran this check and are accepted as they stand, not reviewed one by one. The kernels in this file use scratch by design. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/gufo --write-baseline tools/ci/kernel-resources.json --note TEXT",
+ "note": "Made from the release preset binary (cmake --preset release, Nix dev shell, AMD clang 24) at 031a0580 plus the tests-p0b changes. 85 allowances carry over from the b722a61 file (84 of them renamed from qfn_mmq to qwen4exp_mmq, none larger); 79 accrued while no CI job ran this check and are accepted as they stand, not reviewed one by one. The kernels in this file use scratch by design. Make the file again only after you decide that a new allowance is correct: python3 tools/ci/check-kernel-resources.py result/bin/gufo --write-baseline tools/ci/kernel-resources.json --note TEXT The inkling2 attn_prefill_db and attn_decode_rows templates carry KvDtype (f16, Q8_0, Q6_0); the 7 scratch-using attn_prefill_db instantiations and attn_decode_rows<4,4,KvDtype::kF16> were measured on gfx1151 with ROCm 10.2 / AMD clang 24.",
  "default_max_scratch": 0,
  "allow": {
   "_ZN12_GLOBAL__N_117routed_f16_kernelILi39ELi128ELb0ELb0ELb0EEEvPKhS2_PKS2_S4_mPKtjPKiS8_S8_PKffPvjjiii": {
@@ -444,22 +444,28 @@
   "_ZN4gufo6models8inkling24fast12_GLOBAL__N_111k_moe_gu_ggILi1ELi2304ELi16ELi16EEEvPKhPKfS6_PKiSA_SA_SA_SA_Pfii": {
    "max_scratch": 32
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELNS1_7KvDtypeE1EEEvNS3_6PfArgsE": {
    "max_scratch": 36
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb0EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELNS1_7KvDtypeE0EEEvNS3_6PfArgsE": {
    "max_scratch": 20
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELNS1_7KvDtypeE1EEEvNS3_6PfArgsE": {
    "max_scratch": 12
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb0EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELNS1_7KvDtypeE2EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELNS1_7KvDtypeE0EEEvNS3_6PfArgsE": {
    "max_scratch": 20
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb1EEEvNS3_6PfArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELNS1_7KvDtypeE1EEEvNS3_6PfArgsE": {
    "max_scratch": 12
   },
-  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_12ia16attn_decode_rowsILi4ELi4ELb0EEEvNS2_8AttnArgsE": {
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELNS1_7KvDtypeE2EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_12ia16attn_decode_rowsILi4ELi4ELNS1_7KvDtypeE0EEEvNS2_8AttnArgsE": {
    "max_scratch": 44
   },
   "_ZN4gufo6models8qwen4exp4rocm12_GLOBAL__N_117RouterBatchKernelILNS2_10WeightTypeE0ELj2EEEvPKvPKfPfjjPiSA_jjjPNS3_16RouterBatchStateESB_SB_": {

@@ -637,11 +637,13 @@ layout.
 
 The fidelity gate is recorded in
 [quality](../inkling-2-mini/QUALITY.md#q6_0-kv-cache): measured on `5b58d311`
-with ROCm `/opt/rocm/core-10.2` (December 16, 2026), code commit `a8459860`,
+with ROCm `/opt/rocm/core-10.2` (December 16, 2026), pre-`f03b85cd` code commit
+`a8459860` (rebased as `054d8804`),
 `inkling2_kv_dtype_test --decode 64 --kv-dtype q6_0` reads 96.14% top-1
 (1,969/2,048), mean KL 1.245e-2 (max 4.929e-2), greedy 5/64 split at step 3 at
 2,048 positions and 95.70% top-1 (490/512), mean KL 1.077e-2 (max 3.598e-2),
-greedy 34/64 split at step 33 at 512.
+greedy 34/64 split at step 33 at 512. The `f03b85cd` re-run reproduces the
+table and state bytes.
 
 Memory the engine claims (`Engine::session_bytes`), one session:
 
@@ -655,8 +657,10 @@ Memory the engine claims (`Engine::session_bytes`), one session:
 76.3% of q8_0; 14,440,512,488 B at 1,048,576, 40.6% of f16.)
 
 Timing, measured on `5b58d311` with branch `feat/inkling2-q8-q6` at `dddf0988`
-(December 16, 2026, ROCm `/opt/rocm/core-10.2`, gfx1151, 64 GB, UD-Q4_K_XL,
-`platform_profile=performance` before and after every run, ids `210k.bin`):
+(pre-`f03b85cd`; rebased onto `fd143f98` and `f03b85cd` as `c19902ea`; not
+re-measured on `f03b85cd`) (December 16, 2026, ROCm `/opt/rocm/core-10.2`,
+gfx1151, 64 GB, UD-Q4_K_XL, `platform_profile=performance` before and after
+every run, ids `210k.bin`):
 `inkling2_bench --model GGUF --ids 210k.bin --ctx 200704 --ctxs
 2048,32768,131072,200000 --decode 32 --kv-dtype <storage>`. Two timed passes per
 storage with the storage order reversed between passes, after one discarded

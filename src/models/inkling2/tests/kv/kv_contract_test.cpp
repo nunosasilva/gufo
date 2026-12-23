@@ -184,7 +184,7 @@ Q8Row EncodeQ8Row(const float* values) {
       amax = std::fmax(amax, std::fabs(values[b * i2::kKvQ8Block + i]));
     __half scale = __float2half(0.0f);
     if (amax > 0.0f && std::isfinite(amax))
-      scale = __float2half(std::fmin(65504.0f, amax * (1.0f / 127.0f)));
+      scale = __float2half(std::fmin(i2::kKvQ8MaxScale, amax / 127.0f));
     scales[b] = scale;
     const float d = __half2float(scale);
     for (std::size_t i = 0; i < i2::kKvQ8Block; ++i) {
@@ -2087,7 +2087,7 @@ bool RowFormatPhase(i2::KvDtype st, bool verbose, long* launches) {
   const std::size_t row_bytes = i2::KvRowBytes(st);
   const int code_max = st == i2::KvDtype::kQ8_0 ? 127 : 31;
   const float max_scale =
-      st == i2::KvDtype::kQ8_0 ? 65504.0f : i2::kKvQ6MaxScale;
+      st == i2::KvDtype::kQ8_0 ? i2::kKvQ8MaxScale : i2::kKvQ6MaxScale;
   const FormatRows prefill = RunFormatPrefill(rows, st, launches);
   const FormatRows kvprep = RunFormatKvPrep(rows, st, launches);
   bool ok = true;
@@ -2177,15 +2177,13 @@ bool RowFormatPhase(i2::KvDtype st, bool verbose, long* launches) {
     check_zero_block("all-Inf block", row0, kCraftAllInf);
     check_zero_block("NaN+Inf block", row0, kCraftNanInf);
     // Saturation: the scale clamps to the storage maximum with the range-top
-    // codes. For Q6_0 31 * 2112 = 65,472 stays inside f16, so every decoded
-    // value is finite; Q8_0's 127 * 65,504 predates this change and overflows
-    // on read.
+    // codes. Q8_0 clamps at 515.5 (127 * 515.5 = 65,468.5) and Q6_0 at 2,112
+    // (31 * 2,112 = 65,472), so every decoded value stays inside f16.
     for (const std::size_t block :
          {kCraftSaturate, kCraftBoundary, kCraftHuge}) {
-      // 65,472 / 31 is exactly Q6_0's clamped scale; Q8_0's clamp needs
-      // |x| > 127 * 65,504, so its boundary block keeps the unclamped scale.
-      if ((block != kCraftBoundary || st == i2::KvDtype::kQ6_0) &&
-          scale_value(row1, block) != max_scale) {
+      // 65,472 is just above 127 * 515.5 for Q8_0 and exactly 31 * 2,112 for
+      // Q6_0, so all three blocks clamp to the storage maximum.
+      if (scale_value(row1, block) != max_scale) {
         std::printf(
             "FAIL row-format %s %s: block %zu scale %g, expected the "
             "clamped %g\n",
@@ -2200,13 +2198,13 @@ bool RowFormatPhase(i2::KvDtype st, bool verbose, long* launches) {
         const int code = StoredQuant(row1, st, at);
         lo = std::min(lo, code);
         hi = std::max(hi, code);
-        if (st == i2::KvDtype::kQ6_0) {
+        {
           const float dec = DecodeValue(row1, st, at);
           if (!std::isfinite(dec) || std::fabs(dec) > 65504.0f) {
             std::printf(
-                "FAIL row-format q6_0 %s: saturated block %zu decodes to "
+                "FAIL row-format %s %s: saturated block %zu decodes to "
                 "non-finite or overflowing %g\n",
-                wname, block, static_cast<double>(dec));
+                Name(st).c_str(), wname, block, static_cast<double>(dec));
             ok = false;
           }
         }

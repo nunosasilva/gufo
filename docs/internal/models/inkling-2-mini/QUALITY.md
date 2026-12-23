@@ -295,11 +295,16 @@ Q8_0 writer does), and an underflowing scale becomes the zero block. 31 x 2,112
 overflow.
 
 Measured on `5b58d311` with ROCm `/opt/rocm/core-10.2` (December 16, 2026),
-code commit `a8459860` (the Q6_0 prototype with the mixed-NaN rule fixed and the
-row-format contract phase), model UD-Q4_K_XL,
+pre-`f03b85cd` code commit `a8459860` (rebased as `054d8804`: the Q6_0
+prototype with the mixed-NaN rule fixed and the row-format contract phase),
+model UD-Q4_K_XL,
 `inkling2_kv_dtype_test --model GGUF --ids ids.bin --decode 64 --kv-dtype q6_0`
 and the Q8_0 reference (re-run at 2,048 in the same session; the 512 row is the
-`3a237427` run, the Q8_0 path unchanged):
+`3a237427` run, the Q8_0 path unchanged). The `f03b85cd` re-run (ROCm 10.2,
+December 23, 2026) reproduces every cell of the table, the 200,704- and
+1,048,576-token state bytes, `inkling2_cache_test --draft` for `q6_0` and
+`q8_0`, `inkling2_spec_test --draft` for both, the contract test for both
+storages and the f16 oracle hashes below:
 
 | n | Storage | Top-1 agreement | KL mean | KL max | Greedy |
 | ---: | --- | ---: | ---: | ---: | --- |
@@ -334,13 +339,16 @@ measured state adds the window rings, fixed state and 2 MiB page rounding (the
 unrounded row arithmetic at 200,704 is 2.937 GiB; the page-rounded state is
 2.949 GiB).
 
-`inkling2_cache_test --kv-dtype q6_0` passes the 22 chunkings, both restores,
-layered prefills and six in-pass checkpoints with `worst compared max |dlogit|
-0.000e+00`; `inkling2_spec_test --draft ... --kv-dtype q6_0` passes
-verification, draft and propose batch checks with 0 mismatches.
-`inkling2_kv_contract_test` runs both Q8_0 and Q6_0 through readers, mutations
-and writers, plus the row-format phase (non-finite blocks, saturation,
-subnormal/underflow and requantise fixed point). Timing on `dddf0988`
+`inkling2_cache_test --draft ... --kv-dtype q6_0` passes the 22 chunkings, both
+restores, the drafter context restore, layered prefills and six in-pass
+checkpoints with `worst compared max |dlogit| 0.000e+00`;
+`inkling2_spec_test --draft ... --kv-dtype q6_0` passes verification, draft and
+propose batch checks with 0 mismatches. `inkling2_kv_contract_test` runs both
+Q8_0 and Q6_0 through readers, mutations, writers and the row-format phase
+(non-finite blocks, saturation including the 515.5/2,112 scale clamps,
+subnormal/underflow and requantise fixed point), on `5b58d311` and `f03b85cd`.
+Timing on `dddf0988` (pre-`f03b85cd`; rebased as `c19902ea`; not re-measured on
+`f03b85cd`)
 ([benchmarks](BENCHMARKS.md#q6_0-kv-cache-december-2026)): against `q8_0` at
 32,768-200,000 tokens of depth, `q6_0` costs 2.4-3.7% prefill, gains 5.2% and
 6.3% decode at 131,072 and 200,000 (a wash at 32,768, -1.1% at 2,048) and stays
