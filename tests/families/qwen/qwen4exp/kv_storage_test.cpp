@@ -884,6 +884,103 @@ void Writers(qfn::KvDtype dtype) {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 3a-raw: PrepareAttention with raw indexer keys (decode path).
+// The extra key-producing blocks must leave Q/gate/K/V bit-identical to the
+// same launch without keys, and the ring must match SmallGemm+StoreRows.
+// ---------------------------------------------------------------------------
+void RawKeysPath(qfn::KvDtype dtype) {
+  constexpr std::uint32_t kTokens = 4;
+  constexpr std::uint32_t kRotary = 64;
+  constexpr std::uint32_t kHeads = 16;
+  constexpr std::uint32_t kIndexWidth = 128;
+  constexpr std::uint32_t kIndexHidden = 2048;
+  constexpr std::uint32_t kCapacity = 8;
+  constexpr std::uint32_t kStart = 5;
+  constexpr std::uint32_t kCacheRows = kStart + kTokens + 2;
+  const std::size_t width = std::size_t{kHeads} * kDim;
+  const std::size_t stride = 2 * (kHeads + kKvHeads) * kDim;
+  const int dtype_int = static_cast<int>(dtype);
+  const std::size_t row_bytes = RowBytes(dtype);
+  std::vector<float> packed = MakeValues(stride * kTokens, 0x317a3c99U, 2.0F);
+  std::vector<float> gamma = MakeValues(kDim, 0x6d2b79f5U, 1.0F);
+  for (float& g : gamma)
+    g += 1.5F;
+  std::vector<float> weight_values =
+      MakeValues(std::size_t{kIndexWidth} * kIndexHidden, 0x41c64e6dU, 0.125F);
+  std::vector<std::uint16_t> weights(weight_values.size());
+  for (std::size_t i = 0; i < weights.size(); ++i) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &weight_values[i], sizeof(bits));
+    weights[i] = static_cast<std::uint16_t>(bits >> 16);
+  }
+  std::vector<float> input =
+      MakeValues(std::size_t{kTokens} * kIndexHidden, 0x7a1b2c3dU, 2.0F);
+  DeviceBuffer<float> packedb(packed.size());
+  DeviceBuffer<float> gammab(gamma.size());
+  DeviceBuffer<std::uint32_t> posb(1);
+  Upload(&packedb, packed);
+  Upload(&gammab, gamma);
+  Upload(&posb, std::vector<std::uint32_t>{kStart});
+  DeviceBuffer<std::uint16_t> weightsb(weights.size());
+  DeviceBuffer<float> inputb(input.size());
+  Upload(&weightsb, weights);
+  Upload(&inputb, input);
+  DeviceBuffer<float> expected_rows(std::size_t{kTokens} * kIndexWidth);
+  DeviceBuffer<float> expected_ring(std::size_t{kCapacity} * kIndexWidth);
+  DeviceBuffer<float> actual_ring(std::size_t{kCapacity} * kIndexWidth);
+  q::RawIndexerKeys keys{weightsb.get(), inputb.get(), actual_ring.get(),
+                         kCapacity};
+  q::SmallGemm(keys.weights, q::WeightType::kBF16, keys.input,
+               expected_rows.get(), kTokens, kIndexWidth, kIndexHidden,
+               nullptr);
+  q::StoreRows(expected_rows.get(), expected_ring.get(), kTokens, kIndexWidth,
+               posb.get(), kCapacity, nullptr);
+  DeviceBuffer<float> q_with(width * kTokens), gate_with(width * kTokens);
+  DeviceBuffer<float> q_without(width * kTokens), gate_without(width * kTokens);
+  DeviceBuffer<__half> k_with((kCacheRows * row_bytes) / 2 + 8);
+  DeviceBuffer<__half> v_with((kCacheRows * row_bytes) / 2 + 8);
+  DeviceBuffer<__half> k_without((kCacheRows * row_bytes) / 2 + 8);
+  DeviceBuffer<__half> v_without((kCacheRows * row_bytes) / 2 + 8);
+  const auto prepare = [&](float* q, float* gate, __half* k, __half* v,
+                           q::RawIndexerKeys raw) {
+    const bool ok = q::PrepareAttention(
+        packedb.get(), static_cast<std::uint32_t>(stride), gammab.get(),
+        gammab.get(), q, gate, k, v, kTokens, kHeads, kKvHeads, kDim, kRotary,
+        posb.get(), 10000.0F, 1e-6F, nullptr, nullptr, false, {}, dtype_int,
+        raw);
+    Require(ok, "PrepareAttention refused the raw-key geometry");
+    CheckHip(hipDeviceSynchronize(), "PrepareAttention raw keys");
+  };
+  prepare(q_with.get(), gate_with.get(), k_with.get(), v_with.get(), keys);
+  prepare(q_without.get(), gate_without.get(), k_without.get(), v_without.get(),
+          {});
+  const auto same = [&](auto* a, auto* b, std::size_t bytes, const char* what) {
+    std::vector<std::uint8_t> av(bytes), bv(bytes);
+    CheckHip(hipMemcpy(av.data(), a, bytes, hipMemcpyDeviceToHost),
+             "download raw-key comparison");
+    CheckHip(hipMemcpy(bv.data(), b, bytes, hipMemcpyDeviceToHost),
+             "download raw-key comparison");
+    Require(std::memcmp(av.data(), bv.data(), bytes) == 0, what);
+  };
+  same(q_with.get(), q_without.get(), width * kTokens * sizeof(float),
+       "raw-key preparation changed queries");
+  same(gate_with.get(), gate_without.get(), width * kTokens * sizeof(float),
+       "raw-key preparation changed gates");
+  same(k_with.get(), k_without.get(), kCacheRows * row_bytes,
+       "raw-key preparation changed the K cache");
+  same(v_with.get(), v_without.get(), kCacheRows * row_bytes,
+       "raw-key preparation changed the V cache");
+  same(actual_ring.get(), expected_ring.get(),
+       std::size_t{kCapacity} * kIndexWidth * sizeof(float),
+       "raw indexer keys differ from SmallGemm+StoreRows");
+  if (g_verbose)
+    std::printf(
+        "%s raw-key preparation: Q/gate/K/V bit-identical and ring exact "
+        "(%u cache rows)\n",
+        Name(dtype).c_str(), kCacheRows);
+}
+
+// ---------------------------------------------------------------------------
 // Phase 3b: RerotateKeys on a quantized cache.
 // ---------------------------------------------------------------------------
 void Rerotate(qfn::KvDtype dtype) {
@@ -1328,6 +1425,11 @@ int main(int argc, char** argv) {
     for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
       Writers(dtype);
     std::printf("PASS writers: PrepareAttention rows within half a step\n");
+    for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
+      RawKeysPath(dtype);
+    std::printf(
+        "PASS raw-key preparation: Q/gate/K/V unchanged and indexer ring "
+        "exact\n");
     for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
       Rerotate(dtype);
     std::printf(
