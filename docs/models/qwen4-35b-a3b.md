@@ -50,11 +50,12 @@ reserves the configured capacity when it starts. `--kv-dtype q8_0` or
 Q6_0 instead, taking 13.3 or 10.8 KiB per token; the predictor's own rows and
 the indexer's pools stay f16. They are memory trades rather than speedups:
 prompt processing is 3.5–6.7% slower with Q8_0 or Q6_0 and decode changes little
-(timings measured on `5b58d311`, not re-measured on `f03b85cd`; see the
+(timings measured on `5b58d311`, not re-measured on `f03b85cd` or `4a1ba975`; see the
 [internal benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md#q8_0-kv-cache)).
 The three storages cannot share checkpoints. As of December 2026, on a
 1,158-token prompt (batch 1) Q8_0 and Q6_0 each choose the default storage's
-next token 96.55% of the time (as measured on `f03b85cd`).
+next token 96.55% of the time (as measured on `f03b85cd` and re-checked on
+`4a1ba975`).
 
 ## Thinking
 

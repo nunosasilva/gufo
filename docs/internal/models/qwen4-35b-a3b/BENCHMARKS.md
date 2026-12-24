@@ -433,11 +433,12 @@ Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 
 ## Q8_0 K/V cache
 
 Re-measured on `5b58d311` at `109959fc` (pre-`f03b85cd`; rebased as
-`425a268b`) with ROCm 10.2 on December 16, 2026 (not re-measured on
-`f03b85cd`) on this host
+`77e90ca9`) with ROCm 10.2 on December 16, 2026 (not re-measured on
+`f03b85cd` or `4a1ba975`) on this host
 (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile `performance`,
-UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2` runs per storage — one
-`-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four repetitions;
+UD-Q4_K_XL, three `gufo bench -p 2048 -n 64 -r 2 --kv-dtype f16|q8_0` runs
+per storage — one `-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is
+four repetitions;
 means and standard deviations over those four runs. One first f16
 `-d 0,200000` invocation was discarded and retaken after its first prefill ran
 before the GPU clocks settled (1,635 tok/s against 3,290–3,362 in the other
@@ -450,7 +451,7 @@ three runs); the three logged invocations per storage are the table below.
 
 This session reads −3.5% at depth 0 and −6.0% at 200,000; the later
 three-storage session (`## Q6_0 K/V cache`, at `cfd8c6df`, pre-`f03b85cd`,
-rebased as `ab826a4f`) reads −4.4% and −6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
+rebased as `80642141`) reads −4.4% and −6.1% for q8_0. The depth-0 q8_0 cost therefore varies 3.5–4.4% across
 same-base sessions, while the 200,000-token figure agrees within 0.1 pp.
 
 The f16 and q8_0 prefill columns are both 4–8% lower than the `adb90a36`
@@ -503,7 +504,8 @@ all sessions warmed first:
 | 8 | 24.3 | 194.1 | 23.9 | 191.4 |
 
 Measured before the rebase onto `adb90a36` (head with parent `f8c18ac5`) and
-not retaken on `adb90a36`, `5b58d311` (including this re-measure) or `f03b85cd`, so the
+not retaken on `adb90a36`, `5b58d311` (including this re-measure), `f03b85cd`
+or `4a1ba975`, so the
 eight-user row is the cell that exercises
 `AttentionKernel<4>`'s quantized twin after the `kBatch` change. Decode
 throughput is within 2.2%, all in f16's favour (0.6% to 2.2%), which matches
@@ -566,11 +568,11 @@ difference being the 490 MiB row saving plus page rounding (a 4,096-token
 q6_0 session reserves 70 MiB).
 
 Re-measured on `5b58d311` at `cfd8c6df` (pre-`f03b85cd`; rebased as
-`ab826a4f`) with ROCm 10.2 on December 16, 2026 (not re-measured on
-`f03b85cd`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
+`80642141`) with ROCm 10.2 on December 16, 2026 (not re-measured on
+`f03b85cd` or `4a1ba975`) on this host (Ryzen AI MAX+ 392, gfx1151, 64 GB), platform profile
 `performance`, UD-Q4_K_XL, the same protocol as the q8_0 table: three
-`gufo bench -p 2048 -n 64 -r 2` runs per storage — one `-d 0,200000`, one
-`-d 0`, one `-d 200000` — so each cell is four runs; means and standard
+`gufo bench -p 2048 -n 64 -r 2 --kv-dtype f16|q8_0|q6_0` runs per storage —
+one `-d 0,200000`, one `-d 0`, one `-d 200000` — so each cell is four runs; means and standard
 deviations over those four runs. One first f16 `-d 0,200000` invocation was
 discarded and retaken after its first prefill ran before the GPU clocks settled
 (1,347 tok/s against 3,354 in its second rep); the three logged invocations per
@@ -616,15 +618,15 @@ this branch.
 The 250 vs 200 ms comparison was re-measured on `5b58d311` with ROCm 10.2 on
 December 16, 2026; the 167 ms rung and the earlier ladder below are the
 December 14 sweep on the pre-rebase 8-slot branch, not retaken on `adb90a36`,
-`5b58d311` or `f03b85cd`.
+`5b58d311`, `f03b85cd` or `4a1ba975`.
 
-These Qwen4 cadence measurements were taken on the Qwen4 Q8_0 K/V feature
-branch with `--kv-dtype q8_0` (not present in this branch's Qwen4 build, which
-runs f16); the scheduler policy itself is shared.
+These Qwen4 cadence measurements were taken with `--kv-dtype q8_0`; the
+combined `feat/q8-q6-kv` branch provides that storage on Qwen4 as well as
+Inkling, and the scheduler policy is shared.
 
 ### Re-measured on 5b58d311 (December 16, 2026, ROCm 10.2)
 
-Two binaries built from `109959fc` (pre-`f03b85cd`; rebased as `425a268b`)
+Two binaries built from `109959fc` (pre-`f03b85cd`; rebased as `77e90ca9`)
 differ only in `kTargetDecoderWait`
 (250 vs 200 ms; `kShortPassDecoderWait` stays 250 ms). Measured with
 `tools/bench/prefill_decode_mix.py`: one server per run (q8_0 K/V, MTP, 8

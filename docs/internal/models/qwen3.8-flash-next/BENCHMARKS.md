@@ -605,9 +605,10 @@ storages cannot share checkpoints.
 Quality, speed and the guards are the engine's and are measured on
 [Qwen4 35B-A3B](../qwen4-35b-a3b/QUALITY.md#q8_0-kv-cache) and its
 [Q6_0 section](../qwen4-35b-a3b/QUALITY.md#q6_0-kv-cache): on the batch-1
-`f03b85cd` probe Q8_0 and Q6_0 each agree with f16 on 96.55% of next tokens at
-mean full-vocabulary KL 8.65e-3 and 1.10e-2, and the batch-512 probe reads
-96.98% / 8.62e-3 and 96.55% / 1.10e-2; the timing sessions measured on
-`5b58d311` read prefill 3.5–6.7% slower and decode 1–2% lower
+`f03b85cd`/`4a1ba975` probe Q8_0 and Q6_0 each agree with f16 on 96.55% of
+next tokens at mean full-vocabulary KL 8.65e-3 and 1.10e-2, and the batch-512
+probe reads 96.98% / 8.62e-3 and 96.55% / 1.10e-2; the timing sessions measured
+on `5b58d311` read prefill 3.5–6.7% slower and decode 1–2% lower
 ([benchmarks](../qwen4-35b-a3b/BENCHMARKS.md#q8_0-kv-cache), not re-measured on
-`f03b85cd`). No separate Flash-Next probe or benchmark has been run.
+`f03b85cd` or `4a1ba975`). No separate Flash-Next probe or benchmark has been
+run.

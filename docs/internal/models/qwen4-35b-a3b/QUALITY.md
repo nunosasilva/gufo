@@ -260,9 +260,10 @@ speedup, because the block-selection indexer caps what decode reads (see
 BENCHMARKS).
 
 Historical divergence against the same build storing f16 rows (measured before
-the `adb90a36` rebase and not retaken since), `qwen4_35b_a3b_gpu_probe --dump`
-over an 892-token prompt of this repository's own documentation, batch
-1 so both storage runs take the same projection route (that is what isolates
+the `adb90a36` rebase and not retaken since),
+`qwen4_35b_a3b_gpu_probe --dump --batch 1 --kv-dtype f16|q8_0` over an
+892-token prompt of this repository's own documentation, batch 1 so both
+storage runs take the same projection route (that is what isolates
 the K/V storage: at a wide batch the fused `AttentionF16Gemm` writes the rows
 for f16 and Q8_0 takes `Dense + PrepareAttention` instead, which is a second
 change):
@@ -275,28 +276,29 @@ change):
 | max \|Δlogit\| | mean 1.36, max 5.85 |
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
-current base is `f03b85cd`; its 234 commits since `5b58d311` touch
-`src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
-`src/models/qwen38_flash_next` and `tests/families/qwen/qwen4exp` (including
-TP=2, raw-indexer-key and attention-merge work), so the pair was taken again on
-the new base at the commit measured (`ee92f759`). Both trees were built by the same
-compiler and flags (ROCm 10.2, clang 24): `origin/main` at `f03b85cd` has no
+current base is `4a1ba975`; its 24 commits since `f03b85cd` (258 since
+`5b58d311`) touch `src/families/qwen/qwen4exp_engine`,
+`src/models/qwen4_35b_a3b`, `src/models/qwen38_flash_next` and
+`tests/families/qwen/qwen4exp` (including #2426's bit-exact prefill kernels and
+the serve/cache refactors), so the pair was taken again on the new base at the
+combined branch's code commit (`c4037a9d`). Both trees were built by the same
+compiler and flags (ROCm 10.2, clang 24): `origin/main` at `4a1ba975` has no
 `--kv-dtype` option (f16 is its only storage), while the branch passes
 `--kv-dtype f16` explicitly. The probe dump over the 1,158-token prompt fixture
 (`~/.cache/gufo-perf/q1/prompt-1158.md`; full 248,320-token vocabulary) is
 byte-identical at both batch 512 and batch 1:
 
 ```
-origin/main f03b85cd  b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
-branch ee92f759       b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
-origin/main f03b85cd  b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
-branch ee92f759       b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
+origin/main 4a1ba975  b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+branch c4037a9d       b512 sha256 98443a718f0b5f2fe4d187de3a7fedbd1d4bbaf6f45fc00683f85532ea176d9b
+origin/main 4a1ba975  b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
+branch c4037a9d       b1   sha256 98bd56dc6516020e9d39e05983b15c598cf6ce700953929ecb8e6b3c8603e299
 ```
 
 On `adb90a36`, greedy server responses at one and eight concurrent requests
 also matched byte for byte, token logprobs included, while the batched decode
 path was active (`plan=batched-w8/w7/w5/w4/w3/w2`); the two response JSON files
-share sha256 `d2476dde…`; not retaken on `5b58d311` or `f03b85cd`. On the previous base the
+share sha256 `d2476dde…`; not retaken on `5b58d311`, `f03b85cd` or `4a1ba975`. On the previous base the
 same probe dump also matched (1,522 tokens, sha256 `915588a9…` against parent
 `f8c18ac5`), and on `adb90a36` the 1,158-token dump was `98443a71…` with the
 Q8_0 probe agreeing on 1,123 of 1,158 next tokens (96.98%) at mean
@@ -304,13 +306,17 @@ full-vocabulary KL 8.623e-3, so the Q8_0 additions leave the default storage's
 output alone on every base tested. One prompt at one context, teacher-forced,
 is what these figures are, not a guarantee about every output. The 892-token
 divergence table above and the checkpoint and YaRN runs below predate the
-rebase onto `adb90a36` and were not retaken on `adb90a36`, `5b58d311` or
-`f03b85cd`. On `5b58d311` the Q8_0 probe over the same 1,158-token prompt
+rebase onto `adb90a36` and were not retaken on `adb90a36`, `5b58d311`,
+`f03b85cd` or `4a1ba975`. On `5b58d311` the Q8_0 probe over the same 1,158-token prompt
 agrees on 1,119 of 1,158 next tokens (96.63%) at mean full-vocabulary KL
 9.859e-3 (median 1.714e-3, p95 3.908e-2, max 1.063; max |Δlogit| 6.500). On
 `f03b85cd` at `ee92f759` the batch-1 probe agrees on 1,118/1,158 (96.55%) at
 mean KL 8.6454e-3 (median 1.4041e-3, p95 3.1862e-2, max 0.5649; max |Δlogit|
-7.8498) and the batch-512 probe reads 96.98% / 8.623e-3.
+7.8498) and the batch-512 probe reads 96.98% / 8.623e-3. On `4a1ba975` at
+`c4037a9d` every f16 dump is byte-identical to those hashes, the batch-1 probe
+reproduces 1,118/1,158 (96.55%) at mean KL 8.6454e-3 for Q8_0 and
+1,118/1,158 at 1.1002e-2 for Q6_0, and the batch-512 Q8_0/Q6_0 dumps match
+the `f03b85cd` hashes (96.98% / 8.623e-3 and 96.55% / 1.1002e-2).
 
 The claim to quote is therefore *this branch's diff leaves the f16 dump alone*,
 which stays true however far `main` moves. Re-take the pair only if a commit
@@ -389,9 +395,11 @@ speed parity with q8_0 (prefill within −0.7%, decode within +0.4%, ranges
 overlapping; see BENCHMARKS) while cutting per-token state by 19% (10.8 against
 13.3 KiB) and K/V rows by 24%; the cost is 1.27× q8_0's mean KL.
 
-The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512` over
-the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
-`f03b85cd` with ROCm 10.2 (clang 24) at the commit measured (`ee92f759`). Batch 1 makes
+The gate is `qwen4_35b_a3b_gpu_probe --dump --batch 1 --logit-rows 512
+--kv-dtype f16|q8_0|q6_0` over the 1,158-token fixture (`~/.cache/gufo-perf/q1/prompt-1158.md`), measured on
+`f03b85cd` with ROCm 10.2 (clang 24) at the commit measured (`ee92f759`) and
+re-run unchanged on `4a1ba975` at `c4037a9d` (same table, hashes and batch-512
+figures; QUALITY's Q8_0 section above lists the hashes). Batch 1 makes
 all three storages take the same projection route, so the table is the
 isolated K/V-storage measurement (the Q8_0 section above explains why a wide
 batch is not):

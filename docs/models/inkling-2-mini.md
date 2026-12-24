@@ -20,7 +20,7 @@ The first start [downloads](README.md#model-files) the three files, and every st
 loads them: the projector accepts images and the drafter runs DFlash2. With files
 of your own, pass their paths to `--model`, `--mmproj` and `--dflash-model`.
 
-Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 17 KiB per token with the default `q8_0`, 13 KiB with `--kv-dtype q6_0` and 32 KiB with `--kv-dtype f16`, and is mapped only as a conversation grows. As of December 2026, `q6_0` costs 2-4% prefill at 32K-200K tokens against `q8_0` and gains 5-6% decode at 131K-200K (timings measured on `5b58d311`, not re-measured on `f03b85cd`; [benchmarks](../internal/models/inkling-2-mini/BENCHMARKS.md#q6_0-kv-cache-december-2026)). The three storages hold different state and cannot share checkpoints ([quality](../internal/models/inkling-2-mini/QUALITY.md)).
+Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 17 KiB per token with the default `q8_0`, 13 KiB with `--kv-dtype q6_0` and 32 KiB with `--kv-dtype f16`, and is mapped only as a conversation grows. As of December 2026, `q6_0` costs 2-4% prefill at 32K-200K tokens against `q8_0` and gains 5-6% decode at 131K-200K (timings measured on `5b58d311`, not re-measured on `f03b85cd` or `4a1ba975`; [benchmarks](../internal/models/inkling-2-mini/BENCHMARKS.md#q6_0-kv-cache-december-2026)). The three storages hold different state and cannot share checkpoints ([quality](../internal/models/inkling-2-mini/QUALITY.md)).
 
 ## Text adapters
 

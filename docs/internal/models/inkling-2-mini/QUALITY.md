@@ -115,13 +115,15 @@ AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
 GB/s write (`tools/bench/gfx1151_peak.hip`)
 (the earlier rows in this file were recorded on the 128 GB variant).
 
-The branch is now rebased onto `f03b85cd` (ROCm 10.2, December 23, 2026; the
-earlier `5b58d311` qualification was December 16, 2026); the gates in this
-section were re-run there (contract, chunk invariance, verification, drafter,
-kv_dtype), and the f16 oracle dumps at 512 positions are byte-identical to an
-upstream `f03b85cd` build in both prefill and `--single` modes
+The combined `feat/q8-q6-kv` branch is now rebased onto `4a1ba975` (ROCm
+10.2, December 24, 2026; earlier qualifications were `f03b85cd` on December 23
+and `5b58d311` on December 16, 2026); the gates in this section were re-run
+there (contract, chunk invariance, verification, drafter, kv_dtype), and the
+f16 oracle dumps at 512 positions are byte-identical to an upstream
+`f03b85cd`/`4a1ba975` build in both prefill and `--single` modes
 (`7c1dd1e3…` / `a5f96f9b…`). The December 5, `1f7792ba` quality tables below
-were not re-run on `adb90a36`, `5b58d311` or `f03b85cd`; the current-base
+were not re-run on `adb90a36`, `5b58d311`, `f03b85cd` or `4a1ba975`; the
+current-base
 `inkling2_kv_dtype_test` runs on `ids.bin` read 488/512 (95.31%) top-1 at 512
 positions (KL mean 5.506e-3, max 1.110e-2; greedy 12/64) and 1,988/2,048
 (97.07%) at 2,048 positions (KL mean 4.746e-3, max 1.546e-2; greedy 64/64).
@@ -209,8 +211,8 @@ depth-dependent.
 
 ### DFlash2 and the functional suites
 
-On `5b58d311` and `f03b85cd` (ROCm 10.2, December 16 and 23, 2026),
-`inkling2_spec_test --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` passes with
+On `5b58d311`, `f03b85cd` and `4a1ba975` (ROCm 10.2, December 16, 23 and 24,
+2026), `inkling2_spec_test --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` passes with
 `--kv-dtype q8_0` exactly as with fp16: 49 and 71 verification rows
 (2 and 64 rows per step) with 0 mismatches, a 48-row batched decode and a
 31-step/198-row batched verify with 0 mismatches, 50 of 50 drafted tokens equal
@@ -295,16 +297,16 @@ Q8_0 writer does), and an underflowing scale becomes the zero block. 31 x 2,112
 overflow.
 
 Measured on `5b58d311` with ROCm `/opt/rocm/core-10.2` (December 16, 2026),
-pre-`f03b85cd` code commit `a8459860` (rebased as `054d8804`: the Q6_0
+pre-`f03b85cd` code commit `a8459860` (rebased as `f7cd248d`: the Q6_0
 storage with the mixed-NaN rule fixed and the row-format contract phase),
 model UD-Q4_K_XL,
 `inkling2_kv_dtype_test --model GGUF --ids ids.bin --decode 64 --kv-dtype q6_0`
 and the Q8_0 reference (re-run at 2,048 in the same session; the 512 row is the
-`3a237427` run, the Q8_0 path unchanged). The `f03b85cd` re-run (ROCm 10.2,
-December 23, 2026) reproduces every cell of the table, the 200,704- and
-1,048,576-token state bytes, `inkling2_cache_test --draft` for `q6_0` and
-`q8_0`, `inkling2_spec_test --draft` for both, the contract test for both
-storages and the f16 oracle hashes above:
+`3a237427` run, the Q8_0 path unchanged). The `f03b85cd` and `4a1ba975` re-runs
+(ROCm 10.2, December 23 and 24, 2026) reproduce every cell of the table, the
+200,704- and 1,048,576-token state bytes, `inkling2_cache_test --draft` for
+`q6_0` and `q8_0`, `inkling2_spec_test --draft` for both, the contract test
+for both storages and the f16 oracle hashes above:
 
 | n | Storage | Top-1 agreement | KL mean | KL max | Greedy |
 | ---: | --- | ---: | ---: | ---: | --- |
@@ -319,11 +321,11 @@ noise at that sample size). The greedy split point is reported, not gated. All
 runs checked 8,192 prompt blocks and 3 x 512 decode blocks: every non-zero
 block saturated at the code top, 0 all-zero.
 
-On the separate Q4 work (`feat/inkling2-kv-q4` / `rebase/inkling2-q4`, not part
-of this branch, so `q4_0` is refused here), the Q4 mix (`q8_0` K + `q4_0` V:
-1,088 + 576 = 1,664 B per token visit, the same 40.6% footprint as Q6_0's two
-832 B rows) is far worse: at 2,048 positions it reads 93.51% top-1 with mean
-KL 4.709e-2 (max 3.209e-1, greedy 7/64), and `q4_0` alone (1,152 B = 28.1% of
+On an earlier Q4_0 experiment (dropped in December 2026, not part of this
+branch, so `q4_0` is refused here), the Q4 mix (`q8_0` K + `q4_0` V: 1,088 +
+576 = 1,664 B per token visit, the same 40.6% footprint as Q6_0's two 832 B
+rows) is far worse: at 2,048 positions it reads 93.51% top-1 with mean KL
+4.709e-2 (max 3.209e-1, greedy 7/64), and `q4_0` alone (1,152 B = 28.1% of
 f16) 93.31% / 5.425e-2. Q6_0 is 3.8 to 4.4 times lower KL and 2.6 to 2.8 pp
 higher top-1 there.
 
@@ -335,8 +337,9 @@ State bytes (`inkling2_kv_dtype_test --bytes-only`):
 | 1,048,576 (native) | 33.098 GiB | 17.585 GiB | **13.449 GiB** (14,440,512,488 B) |
 
 The 200,704 figure is 40.8% of f16 and 76.3% of q8_0; at 1,048,576 it is 40.6%
-of f16 and has the same 1,664 B row-pair width as q8_0/q4_0 (the separate Q4
-branch reports 13.48 GiB at capacity 1,048,640, whose page rounding differs).
+of f16 and has the same 1,664 B row-pair width as the dropped q8_0/q4_0
+experiment (which reported 13.48 GiB at capacity 1,048,640, whose page
+rounding differs).
 Per token the eight visits x
 two planes x 832 B = 13,312 B (13 KiB against 17 KiB q8_0 and 32 KiB f16); the
 measured state adds the window rings, fixed state and 2 MiB page rounding (the
@@ -350,9 +353,9 @@ checkpoints with `worst compared max |dlogit| 0.000e+00`;
 propose batch checks with 0 mismatches. `inkling2_kv_contract_test` runs both
 Q8_0 and Q6_0 through readers, mutations, writers and the row-format phase
 (non-finite blocks, saturation including the 515.5/2,112 scale clamps,
-subnormal/underflow and requantise fixed point), on `5b58d311` and `f03b85cd`.
-Timing on `dddf0988` (pre-`f03b85cd`; rebased as `c19902ea`; not re-measured on
-`f03b85cd`)
+subnormal/underflow and requantise fixed point), on `5b58d311`, `f03b85cd`
+and `4a1ba975`. Timing on `dddf0988` (pre-`f03b85cd`; rebased as `1f436ee5`;
+not re-measured on `f03b85cd` or `4a1ba975`)
 ([benchmarks](BENCHMARKS.md#q6_0-kv-cache-december-2026)): against `q8_0` at
 32,768-200,000 tokens of depth, `q6_0` costs 2.4-3.7% prefill, gains 5.2% and
 6.3% decode at 131,072 and 200,000 (a wash at 32,768, -1.1% at 2,048) and stays

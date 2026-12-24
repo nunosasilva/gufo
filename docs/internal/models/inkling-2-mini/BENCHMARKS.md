@@ -511,21 +511,22 @@ ceiling 240.55 GB/s read and 220.96 GB/s write
 `1f7792ba` and the change, both the `gpu-test` CMake preset (RelWithDebInfo,
 `-DNDEBUG` engine libraries), `inkling2_bench`, UD-Q4_K_XL, one process per
 run, greedy, 32 decode tokens after the prefill. The branch has since been
-rebased forward six times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`,
-`5b58d311`, `f03b85cd`) and re-qualified by the bit-exact gates after each
-(contract, chunk invariance, verification, drafter); the quality gates were
-also re-run on `5b58d311` (ROCm 10.2, December 16, 2026) and `f03b85cd` (ROCm
-10.2, December 23, 2026), with f16 oracle dumps byte-identical to upstream's
-in both prefill and `--single` modes. The table was re-measured on `5b58d311`
+rebased forward seven times (`9594b1cc`, `42ab92b2`, `720002c8`, `adb90a36`,
+`5b58d311`, `f03b85cd`, `4a1ba975`) and re-qualified by the bit-exact gates
+after each (contract, chunk invariance, verification, drafter); the quality
+gates were also re-run on `5b58d311` (ROCm 10.2, December 16, 2026),
+`f03b85cd` (ROCm 10.2, December 23, 2026) and `4a1ba975` (ROCm 10.2, December
+24, 2026), with f16 oracle dumps byte-identical to upstream's in both prefill
+and `--single` modes. The table was re-measured on `5b58d311`
 (ROCm 10.2, December 16, 2026, medians of two runs each,
 `~/.cache/gufo-ids/210k.bin` as the token stream) and not re-measured on
-`f03b85cd`; the `adb90a36` fill (build `6b6a5266`, December 15, 2026, ROCm
-10.1) and the `1f7792ba` fill are superseded. The token stream is not in the
+`f03b85cd` or `4a1ba975`; the `adb90a36` fill (build `6b6a5266`, December 15,
+2026, ROCm 10.1) and the `1f7792ba` fill are superseded. The token stream is not in the
 repository (MoE routing makes absolute rates stream-dependent; both storages
 are always measured on one stream).
 The fp16 rows of the change run main's code path unchanged: every Q8_0/Q6_0
 addition is a compile-time `template<KvDtype kKv>`/`if constexpr` dispatch,
-`kF16` here, which the `5b58d311` and `f03b85cd` oracle comparisons at 512
+`kF16` here, which the `5b58d311`, `f03b85cd` and `4a1ba975` oracle comparisons at 512
 positions (prefill and `--single`, `7c1dd1e3…` / `a5f96f9b…`) and the
 second-machine comparison below confirm by finding `--kv-dtype f16` dumps
 byte-identical to the base's.
@@ -582,7 +583,7 @@ by `--sessions`), one session:
 | 1,048,576 (native) | 33.098 GiB | 17.585 GiB | 15.51 GiB |
 
 (`inkling2_kv_dtype_test --model GGUF --ids IDS --bytes-only --n <context - 104>
---decode 40` prints these; re-checked unchanged on `5b58d311` and `f03b85cd`. The ring grew
+--decode 40` prints these; re-checked unchanged on `5b58d311`, `f03b85cd` and `4a1ba975`. The ring grew
 with #1589's 6,144-token ubatch, so rows recorded before that base are 0.3 GiB
 smaller.)
 
@@ -604,7 +605,7 @@ per-session state out of the ledger.
 ### With the DFlash2 drafter
 
 `inkling2_bench --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` on the `1f7792ba`
-build (not re-measured on `adb90a36`, `5b58d311` or `f03b85cd`), `--kv-dtype` on both
+build (not re-measured on `adb90a36`, `5b58d311`, `f03b85cd` or `4a1ba975`), `--kv-dtype` on both
 sides, depth 3 proposals, docs text. "identical" means the drafted output
 equals plain decoding's tokens on the shared prefix.
 
@@ -638,12 +639,12 @@ layout.
 The fidelity gate is recorded in
 [quality](../inkling-2-mini/QUALITY.md#q6_0-kv-cache): measured on `5b58d311`
 with ROCm `/opt/rocm/core-10.2` (December 16, 2026), pre-`f03b85cd` code commit
-`a8459860` (rebased as `054d8804`),
+`a8459860` (rebased as `f7cd248d`),
 `inkling2_kv_dtype_test --decode 64 --kv-dtype q6_0` reads 96.14% top-1
 (1,969/2,048), mean KL 1.245e-2 (max 4.929e-2), greedy 5/64 split at step 3 at
 2,048 positions and 95.70% top-1 (490/512), mean KL 1.077e-2 (max 3.598e-2),
-greedy 34/64 split at step 33 at 512. The `f03b85cd` re-run reproduces the
-table and state bytes.
+greedy 34/64 split at step 33 at 512. The `f03b85cd` and `4a1ba975` re-runs
+reproduce the table and state bytes.
 
 Memory the engine claims (`Engine::session_bytes`), one session:
 
@@ -656,9 +657,9 @@ Memory the engine claims (`Engine::session_bytes`), one session:
 --decode 40 --kv-dtype q6_0`: 3,166,223,336 B at 200,704, 40.8% of f16 and
 76.3% of q8_0; 14,440,512,488 B at 1,048,576, 40.6% of f16.)
 
-Timing, measured on `5b58d311` with branch `feat/inkling2-q8-q6` at `dddf0988`
-(pre-`f03b85cd`; rebased onto `fd143f98` and `f03b85cd` as `c19902ea`; not
-re-measured on `f03b85cd`) (December 16, 2026, ROCm `/opt/rocm/core-10.2`,
+Timing, measured on `5b58d311` with the Q6_0 branch at `dddf0988`
+(pre-`f03b85cd`; rebased as `1f436ee5`; not re-measured on `f03b85cd` or
+`4a1ba975`) (December 16, 2026, ROCm `/opt/rocm/core-10.2`,
 gfx1151, 64 GB, UD-Q4_K_XL, `platform_profile=performance` before and after
 every run, ids `210k.bin`):
 `inkling2_bench --model GGUF --ids 210k.bin --ctx 200704 --ctxs
@@ -691,8 +692,8 @@ percent are not resolved.
 | 131,072 | -8.0% | -3.3% | +30.7% | +5.2% |
 | 200,000 | -8.4% | -3.7% | +44.2% | +6.3% |
 
-Unlike Qwen4's Q6_0 work (on its separate branch, where `q6_0` is a wash),
-`q6_0` gains real deep-decode speed over `q8_0` on Inkling: +5.2% at
+Unlike Qwen4's Q6_0 work (where `q6_0` is a speed wash), `q6_0` gains real
+deep-decode speed over `q8_0` on Inkling: +5.2% at
 131,072 and +6.3% at 200,000 tokens, a wash at 32,768 (+0.1%) and -1.1% at
 2,048, consistent with K/V-bandwidth-bound deep
 decode and the 23.5% smaller row (832 against 1,088 B). It pays 2.4-3.7% prefill
