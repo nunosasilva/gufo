@@ -120,9 +120,25 @@ std::string CheckModel(const ServeLaunchContext& context,
     if (!info.available)
       return "provider '" + info.id +
              "' is unavailable: " + info.unavailable_reason;
-    // The repository's provider is chosen once its files are there.
-    if (model.provider.empty())
+    // The repository's provider is chosen once its files are there, but
+    // validate provider-owned option values on the extension's matching
+    // providers now, before a download installs the model.
+    if (model.provider.empty()) {
+      if (!options.empty()) {
+        for (const auto& candidate : registry.Providers()) {
+          if (candidate.extension != model.extension ||
+              candidate.capability != capability || !candidate.available)
+            continue;
+          const auto* provider = ext::FindTextProvider(candidate.id);
+          if (provider == nullptr || provider->validate_options == nullptr)
+            continue;
+          std::string error;
+          if (!provider->validate_options(options, &error))
+            return error.empty() ? "invalid provider options" : error;
+        }
+      }
       return {};
+    }
     if (const auto* text = std::get_if<TextServeConfig>(&modality)) {
       const auto& mode = text->speculative_backend;
       if (!mode.empty() && mode != "off" && !info.speculative.empty() &&

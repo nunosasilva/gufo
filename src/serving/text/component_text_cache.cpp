@@ -4471,23 +4471,25 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
              std::pair(b.writing.has_value(), impl_->ColdRank(*b.entry));
     });
   }
-  const auto now = Clock::now();
   const auto hold = write_wait * kStateWriteHoldSteps;
-  const bool progressing = write_wait.count() > 0 && impl_->queue &&
-                           now - impl_->queue->LastProgress() < write_wait;
-  for (const auto& [entry, writing] : order) {
-    if (writing && (lossless || (progressing && now - *writing < hold))) {
-      ++deferred;
-      continue;
-    }
+  for (const auto& candidate : order) {
+    Impl::Entry* entry = candidate.entry;
     {
       const std::lock_guard lock(impl_->mutex);
       if (entry->busy || entry->reserved)
         continue;
-      const bool still_writing = bool(Impl::ObservedWrites(*entry).since);
-      if (lossless && still_writing)
+      // Re-read the oldest remaining write under the lock: a write can
+      // finish between the scan and this decision, moving the anchor to a
+      // newer write that is still inside its own hold window.
+      const auto writing = Impl::ObservedWrites(*entry).since;
+      const auto now = Clock::now();
+      const bool progressing = write_wait.count() > 0 && impl_->queue &&
+                               now - impl_->queue->LastProgress() < write_wait;
+      if (writing && (lossless || (progressing && now - *writing < hold))) {
+        ++deferred;
         continue;
-      if (writing && still_writing)
+      }
+      if (writing)
         ++dropped_writes;
       entry->busy = true;
       if (entry->live) {

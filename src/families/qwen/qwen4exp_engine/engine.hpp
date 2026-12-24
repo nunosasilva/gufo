@@ -100,11 +100,12 @@ struct ModelOptions {
   /// peer. Null runs the whole model on one host.
   std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator;
   /// Storage of the trunk's persistent K/V rows (kv_layout.hpp). f16, the
-  /// default, is the engine's original layout; q8_0 (544 B) and q6_0 (416 B)
-  /// shrink the trunk's K/V rows from 1,024 B (and the checkpoints' K/V
-  /// payloads), not the fixed recurrent, indexer or predictor state. The MTP
-  /// block's own rows, the indexer's pooled keys and every recurrent state
-  /// stay as they are.
+  /// default, is the engine's original layout; q8_0 (544 B; 272 B for a
+  /// TP=2 rank's 256-value row) and q6_0 (416 B; 208 B on a TP=2 rank)
+  /// shrink the trunk's K/V rows from 1,024 B (512 B per rank; and the
+  /// checkpoints' K/V payloads), not the fixed recurrent, indexer or predictor
+  /// state. The MTP block's own rows, the indexer's pooled keys and every
+  /// recurrent state stay as they are.
   KvDtype kv_dtype = KvDtype::kF16;
 };
 

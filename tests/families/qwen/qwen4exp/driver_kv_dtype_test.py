@@ -105,6 +105,8 @@ with tempfile.TemporaryDirectory() as temporary:
     env["HOME"] = str(pathlib.Path(temporary) / "home")
     env["XDG_DATA_HOME"] = str(pathlib.Path(temporary) / "data")
     env["XDG_CACHE_HOME"] = str(pathlib.Path(temporary) / "cache")
+    env["GUFO_MODELS_DIR"] = str(pathlib.Path(temporary) / "models")
+    env["GUFO_EXTENSIONS_DIR"] = str(pathlib.Path(temporary) / "extensions")
     missing = subprocess.run(
         [
             binary,

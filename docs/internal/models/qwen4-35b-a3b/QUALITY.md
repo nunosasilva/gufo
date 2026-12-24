@@ -277,11 +277,11 @@ change):
 
 **The f16 storage is unchanged, and that is measured rather than argued.** The
 current base is `4a1ba975`; its 24 commits since `f03b85cd` (258 since
-`5b58d311`) touch `src/families/qwen/qwen4exp_engine`,
-`src/models/qwen4_35b_a3b`, `src/models/qwen38_flash_next` and
-`tests/families/qwen/qwen4exp` (including #2426's bit-exact prefill kernels and
-the serve/cache refactors), so the pair was taken again on the new base at the
-combined branch's code commit (`c4037a9d`). Both trees were built by the same
+`5b58d311`) include #2426, the one commit in that range touching
+`src/families/qwen/qwen4exp_engine`, `src/models/qwen4_35b_a3b`,
+`src/models/qwen38_flash_next`, `tests/families/qwen/qwen4exp` and the kernel
+baseline (33 of the 258 touch those paths), so the pair was taken again on the
+new base at the combined branch's code commit (`c4037a9d`). Both trees were built by the same
 compiler and flags (ROCm 10.2, clang 24): `origin/main` at `4a1ba975` has no
 `--kv-dtype` option (f16 is its only storage), while the branch passes
 `--kv-dtype f16` explicitly. The probe dump over the 1,158-token prompt fixture
