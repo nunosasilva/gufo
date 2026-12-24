@@ -56,8 +56,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--dtype", default="f16",
-                        help="f16 or q8_0; always passed to the server, so the "
-                             "explicit --kv-dtype f16 path is measured too")
+                        help="f16, q8_0 or q6_0; always passed to the server, "
+                             "so the explicit --kv-dtype f16 path is measured "
+                             "too")
     parser.add_argument("--sessions", type=int, default=8)
     parser.add_argument("--context", type=int, default=200704)
     parser.add_argument("--port", type=int, default=0,

@@ -444,9 +444,10 @@ public:
     std::function<bool(std::string*)> reduce_status;
     /// Storage of the trunk's persistent K/V rows (kv_layout.hpp). f16, the
     /// default, is the engine's original layout; q8_0 stores each row as
-    /// [16 fp16 scales][512 int8] (544 B), q6_0 as [16 fp16 scales][256
-    /// nibble bytes][128 high-bit bytes] (416 B). The MTP block's own rows
-    /// and the indexer's pooled keys stay f16 either way.
+    /// [16 fp16 scales][512 int8] (544 B; 272 B for a TP=2 rank's 256-value
+    /// row), q6_0 as [16 fp16 scales][256 nibble bytes][128 high-bit bytes]
+    /// (416 B; 208 B on a TP=2 rank). The MTP block's own rows and the
+    /// indexer's pooled keys stay f16 either way.
     KvDtype kv_dtype{KvDtype::kF16};
   };
 

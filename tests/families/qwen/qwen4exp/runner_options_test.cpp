@@ -56,6 +56,13 @@ static_assert(!qfn::KvQuantGeometry(512, 64));  // head wider than the staging
 static_assert(!qfn::KvQuantGeometry(256, 32));  // fewer pairs than a warp
 static_assert(!qfn::KvQuantGeometry(256, 96));  // partial warp in the last wave
 static_assert(!qfn::KvQuantGeometry(256, 0));   // no rotation at all
+static_assert(qfn::KvStorageGeometryValid(qfn::KvDtype::kF16, 512, 256, 64));
+static_assert(qfn::KvStorageGeometryValid(qfn::KvDtype::kQ8_0, 512, 256, 64));
+static_assert(qfn::KvStorageGeometryValid(qfn::KvDtype::kQ6_0, 256, 256, 64));
+static_assert(!qfn::KvStorageGeometryValid(qfn::KvDtype::kQ6_0, 96, 256, 64));
+static_assert(!qfn::KvStorageGeometryValid(qfn::KvDtype::kQ8_0, 512, 200, 64));
+static_assert(!qfn::KvStorageGeometryValid(static_cast<qfn::KvDtype>(3), 512,
+                                           256, 64));
 
 namespace {
 

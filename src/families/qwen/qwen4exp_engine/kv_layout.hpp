@@ -1,11 +1,15 @@
 // Storage of the qwen4exp trunk's persistent K/V rows.
 //
-// One row is one (layer, token) plane: the model's two KV heads of 256 values.
-// As f16 that is 1,024 B. Quantized rows share the 32-value block family and
-// keep every lane load aligned inside the row:
+// One row is one (layer, token) plane. On a whole model that is the model's
+// two KV heads of 256 values: 1,024 B as f16, and the quantized rows share the
+// 32-value block family and keep every lane load aligned inside the row:
 //
 //   Q8_0: [16 fp16 scales][512 int8] = 32 + 512 = 544 B
 //   Q6_0: [16 fp16 scales][256 nibble bytes][128 high-bit bytes] = 416 B
+//
+// A TP=2 rank holds one KV head of 256 values: 512 B f16, 272 B Q8_0 (8
+// scales + 256 codes) or 208 B Q6_0 (8 scales + 128 nibble bytes + 64
+// high-bit bytes); the row helpers below take that width too.
 //
 // Q8_0 values are `q * d`, `d = amax / 127` (ggml Q8_0 semantics, q rounded to
 // nearest and clamped to -127..127, stored int8). Q6_0 values are `q * d`,
@@ -124,6 +128,18 @@ static_assert(KvQ6Aligned(256) && KvQ6Aligned(512));
                                              std::uint32_t rotary_dim) {
   return KvQuantizable(head_dim) && head_dim <= 256 &&
          rotary_dim >= 2 * kKvQ8Group && rotary_dim % (2 * kKvQ8Group) == 0;
+}
+
+/// Whether `dtype` is a known storage that fits this attention geometry.
+/// Callers reject an unknown enum separately when they need to name it.
+[[nodiscard]] constexpr bool KvStorageGeometryValid(KvDtype dtype,
+                                                    std::uint32_t kv_dim,
+                                                    std::uint32_t head_dim,
+                                                    std::uint32_t rotary_dim) {
+  return KvDtypeValid(dtype) &&
+         (dtype == KvDtype::kF16 ||
+          (KvQuantizable(kv_dim) && KvQuantGeometry(head_dim, rotary_dim) &&
+           (dtype != KvDtype::kQ6_0 || KvQ6Aligned(kv_dim))));
 }
 
 [[nodiscard]] inline std::string_view KvDtypeName(KvDtype dtype) {

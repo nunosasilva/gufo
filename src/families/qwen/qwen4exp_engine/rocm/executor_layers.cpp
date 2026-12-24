@@ -1656,7 +1656,7 @@ bool Executor::DefaultAttention(
     // quantized cache takes the split route below, which quantizes by block
     // (kv_layout.hpp). Both are compute-bound passes over weights.
     const bool fused_projection =
-        options_.kv_dtype == KvDtype::kF16 && !projections_ready &&
+        s.kv_dtype == static_cast<int>(KvDtype::kF16) && !projections_ready &&
         WideProjections(n_tokens) && n_tokens <= options_.max_batch &&
         DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == 2 * (heads.attn + heads.attn_kv) * 256 &&

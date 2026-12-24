@@ -32,7 +32,7 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       !c.ssm_head_dim || !c.ssm_num_v_heads || !c.HcDim() || !c.vocab_size ||
       (mtp && !kept_rows) || !trunk_shards ||
       c.ssm_num_k_heads % trunk_shards || c.ssm_num_v_heads % trunk_shards ||
-      c.num_kv_heads % trunk_shards)
+      c.num_kv_heads % trunk_shards || !KvDtypeValid(kv_dtype))
     throw std::invalid_argument("invalid qwen4exp continuation geometry");
   // This rank's trunk heads, as the device model keeps them.
   const std::size_t key_dim =

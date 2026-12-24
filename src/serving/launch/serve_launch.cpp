@@ -130,9 +130,16 @@ std::string CheckModel(const ServeLaunchContext& context,
         return "the model does not support --speculative " + mode;
     }
     try {
-      if (!options.empty())
+      if (!options.empty()) {
         ext::ValidateSelectedOptions(
             registry, context.provider_options().command, info, options);
+        if (const auto* provider = ext::FindTextProvider(info.id);
+            provider != nullptr && provider->validate_options != nullptr) {
+          std::string error;
+          if (!provider->validate_options(options, &error))
+            return error.empty() ? "invalid provider options" : error;
+        }
+      }
     } catch (const std::invalid_argument& error) {
       return error.what();
     }

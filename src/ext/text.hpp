@@ -1253,6 +1253,13 @@ struct TextSpeculativeDefaults {
   std::vector<std::string> draft_policies;
 };
 
+/// Validates the explicit provider option values for `--kv-dtype` and the
+/// other provider-owned options before any model file is opened, including
+/// the serve check-only path that precedes a model download. Returns false and
+/// sets `*error` (when non-null) for an invalid value.
+using TextOptionsValidator = bool (*)(const ParsedOptions& options,
+                                      std::string* error);
+
 struct TextProvider {
   std::string id;
   TextProbe probe = nullptr;
@@ -1274,6 +1281,8 @@ struct TextProvider {
   /// `TextBenchOptions::concurrency`. Without it, `gufo bench` refuses them
   /// before loading weights, for the driver and for the shared runner alike.
   bool bench_concurrency = false;
+  /// Validate provider option values before a model is opened or downloaded.
+  TextOptionsValidator validate_options = nullptr;
 };
 
 void RegisterTextProvider(TextProvider provider);

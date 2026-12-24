@@ -2,8 +2,28 @@
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/text.hpp>
 
+#include "src/models/inkling2/kv_layout.hpp"
 #include "src/models/inkling2/probe.hpp"
 #include "src/models/inkling2/runner.hpp"
+
+#if defined(ENGINE_ENABLE_HIP)
+namespace {
+bool ValidateOptions(const gufo::ext::ParsedOptions& options,
+                     std::string* error) {
+  const auto* value = gufo::ext::FindOption<std::string>(options, "--kv-dtype");
+  if (value == nullptr)
+    return true;
+  try {
+    (void)gufo::models::inkling2::ParseKvDtype(*value);
+  } catch (const std::invalid_argument& e) {
+    if (error != nullptr)
+      *error = std::string{"--kv-dtype: "} + e.what();
+    return false;
+  }
+  return true;
+}
+}  // namespace
+#endif
 
 void inkling2_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(
@@ -21,6 +41,7 @@ void inkling2_provider_register(gufo::ext::Registry& registry) {
       .speculative_defaults = {{.backend = "dflash2",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
+      .validate_options = &ValidateOptions,
   });
 #endif
 }

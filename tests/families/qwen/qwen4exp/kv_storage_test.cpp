@@ -727,6 +727,249 @@ void RankReader(qfn::KvDtype dtype) {
           Name(dtype).c_str(), kRankHeads, kRankKvHeads,
           masked ? "masked" : "dense", from_quant.size());
   }
+
+  // The same 256-value row geometry through the per-token and batched
+  // decode kernels, which Qwen4 TP=2 uses for quantized prefill because
+  // WmmaCausalAttention rejects an 8/1 head split. Dense and raw-mask walks
+  // must match the f16 shadow cache bit for bit.
+  {
+    constexpr std::uint32_t kDecodeTokens = 3;
+    const std::uint32_t mask_words = (kRows / kRatio + 31) / 32;
+    std::uint32_t mask_union = 0;
+    for (const std::uint32_t block : {0U, 2U, 5U, 7U, 11U, 13U})
+      mask_union |= 1U << (block % 32);
+    std::vector<std::uint32_t> dmask(std::size_t{kDecodeTokens} * mask_words,
+                                     0);
+    for (std::uint32_t t = 0; t < kDecodeTokens; ++t)
+      std::fill_n(dmask.begin() + std::ptrdiff_t{t * mask_words}, mask_words,
+                  mask_union);
+    DeviceBuffer<std::uint32_t> dmaskb(dmask.size());
+    Upload(&dmaskb, dmask);
+    std::vector<float> dqv =
+        MakeValues(std::size_t{kDecodeTokens} * q_width, 0x2545f491U, 1.0F);
+    DeviceBuffer<float> dqb(dqv.size());
+    Upload(&dqb, dqv);
+    DeviceBuffer<std::uint32_t> dstart(kDecodeTokens);
+    const std::vector<std::uint32_t> dstarts = {24, 25, 26};
+    Upload(&dstart, dstarts);
+    const auto run_single = [&](const __half* k, const __half* v, int run_dtype,
+                                bool masked) {
+      DeviceBuffer<float> out(std::size_t{kDecodeTokens} * q_width);
+      q::Attention(dqb.get(), k, v, masked ? dmaskb.get() : nullptr,
+                   masked ? mask_words : 0, out.get(), nullptr, 1,
+                   kDecodeTokens, dstart.get(), kRankHeads, kRankKvHeads, kDim,
+                   kRatio, nullptr, nullptr, nullptr, 0, masked ? 0 : kRows,
+                   false, nullptr, nullptr, run_dtype);
+      CheckHip(hipDeviceSynchronize(), "tp-rank Attention");
+      return Download(out, std::size_t{kDecodeTokens} * q_width);
+    };
+    for (const bool masked : {false, true}) {
+      const auto from_quant =
+          run_single(k_q.get(), v_q.get(), dtype_int, masked);
+      const auto from_shadow =
+          run_single(k_shadow.get(), v_shadow.get(), 0, masked);
+      Require(std::memcmp(from_quant.data(), from_shadow.data(),
+                          from_quant.size() * sizeof(float)) == 0,
+              "the " + Name(dtype) +
+                  " TP-rank Attention reader disagrees with the documented "
+                  "decode");
+    }
+    DeviceBuffer<std::uint32_t> dstart0(1), dstart1(1);
+    const std::uint32_t ds0 = 24, ds1 = 26;
+    CheckHip(hipMemcpy(dstart0.get(), &ds0, sizeof(ds0), hipMemcpyHostToDevice),
+             "tp-rank start0");
+    CheckHip(hipMemcpy(dstart1.get(), &ds1, sizeof(ds1), hipMemcpyHostToDevice),
+             "tp-rank start1");
+    const std::vector<q::AttentionBatchRow> drowsh = {
+        {dstart0.get(), 0, 0}, {dstart0.get(), 1, 0}, {dstart1.get(), 0, 1}};
+    DeviceBuffer<q::AttentionBatchRow> drowb(kDecodeTokens);
+    Upload(&drowb, drowsh);
+    const auto batch_sessions = [&](__half* k, __half* v,
+                                    q::AttentionBatchSession* out) {
+      out[0] = {k, v, nullptr, nullptr, nullptr, nullptr, 0, 0};
+      out[1] = {k, v, nullptr, nullptr, nullptr, nullptr, 0, 0};
+    };
+    q::AttentionBatchSession q_sessions_host[2];
+    q::AttentionBatchSession f_sessions_host[2];
+    batch_sessions(k_q.get(), v_q.get(), q_sessions_host);
+    batch_sessions(k_shadow.get(), v_shadow.get(), f_sessions_host);
+    DeviceBuffer<q::AttentionBatchSession> q_sessions(2), f_sessions(2);
+    Upload(&q_sessions, std::vector(q_sessions_host, q_sessions_host + 2));
+    Upload(&f_sessions, std::vector(f_sessions_host, f_sessions_host + 2));
+    const q::AttentionBatchTable q_table{drowb.get(), q_sessions.get()};
+    const q::AttentionBatchTable f_table{drowb.get(), f_sessions.get()};
+    DeviceBuffer<float> partials(std::size_t{kDecodeTokens} * kRankHeads *
+                                 (kDim + 2));
+    const auto run_batch = [&](const q::AttentionBatchTable& table,
+                               int run_dtype, bool masked) {
+      DeviceBuffer<float> out(std::size_t{kDecodeTokens} * q_width);
+      q::AttentionBatch(dqb.get(), masked ? dmaskb.get() : nullptr,
+                        masked ? mask_words : 0, out.get(), partials.get(), 1,
+                        kDecodeTokens, kRankHeads, kRankKvHeads, kDim, kRatio,
+                        nullptr, nullptr, 0, masked ? 0 : kRows, table,
+                        run_dtype, nullptr);
+      CheckHip(hipDeviceSynchronize(), "tp-rank AttentionBatch");
+      return Download(out, std::size_t{kDecodeTokens} * q_width);
+    };
+    for (const bool masked : {false, true}) {
+      const auto from_quant = run_batch(q_table, dtype_int, masked);
+      const auto from_shadow = run_batch(f_table, 0, masked);
+      Require(std::memcmp(from_quant.data(), from_shadow.data(),
+                          from_quant.size() * sizeof(float)) == 0,
+              "the " + Name(dtype) +
+                  " TP-rank AttentionBatch reader disagrees with the "
+                  "documented decode");
+    }
+    if (g_verbose)
+      std::printf(
+          "%s rank decode readers: per-token and batch dense + "
+          "masked bit-identical\n",
+          Name(dtype).c_str());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-2: the TP=2 Qwen4 writer geometry (8 query heads, 1 KV head, rows
+// 256 values wide). PrepareAttention and PrepareAttentionBatch must agree and
+// quantize the narrower rows.
+// ---------------------------------------------------------------------------
+void RankWriter(qfn::KvDtype dtype) {
+  constexpr std::uint32_t kRankHeads = 8;
+  constexpr std::uint32_t kRankKvHeads = 1;
+  constexpr std::uint32_t kRankKvWidth = kRankKvHeads * kDim;
+  constexpr std::uint32_t kRotary = 64;
+  constexpr std::uint32_t kTokens = 3;
+  constexpr std::uint32_t kCacheRows = 16;
+  const std::uint32_t width = kRankHeads * kDim;
+  const std::size_t stride = 2 * (kRankHeads + kRankKvHeads) * kDim;
+  const int dtype_int = static_cast<int>(dtype);
+  const std::size_t row_bytes = qfn::KvRowBytes(kRankKvWidth, dtype);
+  const std::size_t f16_row_bytes =
+      qfn::KvRowBytes(kRankKvWidth, qfn::KvDtype::kF16);
+  std::vector<float> packed = MakeValues(stride * kTokens, 0x1b56c4e9U, 2.0F);
+  std::vector<float> gamma = MakeValues(kDim, 0x2f9a5b17U, 1.0F);
+  for (float& g : gamma)
+    g += 1.5F;
+  DeviceBuffer<float> packedb(packed.size());
+  DeviceBuffer<float> gammab(gamma.size());
+  Upload(&packedb, packed);
+  Upload(&gammab, gamma);
+  const std::vector<std::uint32_t> positions = {5, 6, 9};
+  DeviceBuffer<std::uint32_t> posb(kTokens);
+  Upload(&posb, positions);
+
+  const auto write_single = [&](__half* k, __half* v, int run_dtype,
+                                std::vector<float>* qout,
+                                std::vector<float>* gout) {
+    DeviceBuffer<float> q(std::size_t{kTokens} * width);
+    DeviceBuffer<float> g(std::size_t{kTokens} * width);
+    for (std::uint32_t t = 0; t < kTokens; ++t) {
+      const bool ok = q::PrepareAttention(
+          packedb.get() + std::size_t{t} * stride,
+          static_cast<std::uint32_t>(stride), gammab.get(), gammab.get(),
+          q.get() + std::size_t{t} * width, g.get() + std::size_t{t} * width, k,
+          v, 1, kRankHeads, kRankKvHeads, kDim, kRotary, posb.get() + t,
+          10000.0F, 1e-6F, nullptr, nullptr, false, {}, run_dtype);
+      Require(ok, "tp-rank PrepareAttention refused the geometry");
+    }
+    CheckHip(hipDeviceSynchronize(), "tp-rank PrepareAttention");
+    if (qout != nullptr)
+      *qout = Download(q, std::size_t{kTokens} * width);
+    if (gout != nullptr)
+      *gout = Download(g, std::size_t{kTokens} * width);
+  };
+
+  DeviceBuffer<__half> fk(kCacheRows * f16_row_bytes / 2),
+      fv(kCacheRows * f16_row_bytes / 2);
+  DeviceBuffer<__half> rk(kCacheRows * row_bytes / 2 + 8),
+      rv(kCacheRows * row_bytes / 2 + 8);
+  write_single(fk.get(), fv.get(), static_cast<int>(qfn::KvDtype::kF16),
+               nullptr, nullptr);
+  std::vector<float> qref, gref;
+  write_single(rk.get(), rv.get(), dtype_int, &qref, &gref);
+
+  std::vector<__half> f16_rows(kCacheRows * f16_row_bytes / sizeof(__half));
+  std::vector<std::uint8_t> quant_rows(kCacheRows * row_bytes);
+  CheckHip(hipMemcpy(f16_rows.data(), fk.get(),
+                     f16_rows.size() * sizeof(__half), hipMemcpyDeviceToHost),
+           "tp-rank download f16 K");
+  CheckHip(hipMemcpy(quant_rows.data(), rk.get(), quant_rows.size(),
+                     hipMemcpyDeviceToHost),
+           "tp-rank download quantized K");
+  double worst = 0.0;
+  for (std::uint32_t t = 0; t < kTokens; ++t) {
+    const std::uint32_t row_index = positions[t];
+    std::vector<std::uint8_t> row(
+        quant_rows.begin() + std::size_t{row_index} * row_bytes,
+        quant_rows.begin() + std::size_t{row_index + 1} * row_bytes);
+    const auto decoded = DecodeRowWidth(row, dtype, kRankKvWidth);
+    const auto* scales = reinterpret_cast<const __half*>(row.data());
+    for (std::uint32_t i = 0; i < kRankKvWidth; ++i) {
+      const float d = __half2float(scales[i / qfn::kKvQ8Group]);
+      const float want =
+          __half2float(f16_rows[std::size_t{row_index} * kRankKvWidth + i]);
+      const float got = __half2float(decoded[i]);
+      worst = std::max(worst, static_cast<double>(std::fabs(got - want)));
+      Require(std::fabs(got - want) <= d * 0.5F + 2e-3F,
+              "a TP-rank written row exceeds half a step of its scale");
+    }
+  }
+
+  const std::size_t words = kCacheRows * row_bytes / sizeof(__half);
+  DeviceBuffer<__half> k0(words), v0(words), k1(words), v1(words);
+  const std::vector<q::AttentionBatchSession> sessions_host = {
+      {k0.get(), v0.get(), nullptr, nullptr, nullptr, nullptr, 0, 0},
+      {k1.get(), v1.get(), nullptr, nullptr, nullptr, nullptr, 0, 0}};
+  DeviceBuffer<uint32_t> bstart0(1), bstart1(1);
+  const std::uint32_t bs0 = 5, bs1 = 9;
+  CheckHip(hipMemcpy(bstart0.get(), &bs0, sizeof(bs0), hipMemcpyHostToDevice),
+           "tp-rank bstart0");
+  CheckHip(hipMemcpy(bstart1.get(), &bs1, sizeof(bs1), hipMemcpyHostToDevice),
+           "tp-rank bstart1");
+  const std::vector<q::AttentionBatchRow> rows_host = {
+      {bstart0.get(), 0, 0}, {bstart0.get(), 1, 0}, {bstart1.get(), 0, 1}};
+  DeviceBuffer<q::AttentionBatchRow> rowb(kTokens);
+  Upload(&rowb, rows_host);
+  DeviceBuffer<q::AttentionBatchSession> sessionsb(2);
+  Upload(&sessionsb, sessions_host);
+  DeviceBuffer<float> qb(std::size_t{kTokens} * width),
+      gb(std::size_t{kTokens} * width);
+  const q::AttentionBatchTable table{rowb.get(), sessionsb.get()};
+  const bool ok = q::PrepareAttentionBatch(
+      packedb.get(), static_cast<std::uint32_t>(stride), gammab.get(),
+      gammab.get(), qb.get(), gb.get(), kTokens, kRankHeads, kRankKvHeads, kDim,
+      kRotary, 10000.0F, 1e-6F, table, dtype_int, nullptr);
+  Require(ok, "tp-rank PrepareAttentionBatch refused the geometry");
+  CheckHip(hipDeviceSynchronize(), "tp-rank PrepareAttentionBatch");
+  const auto qgot = Download(qb, std::size_t{kTokens} * width);
+  const auto ggot = Download(gb, std::size_t{kTokens} * width);
+  Require(
+      std::memcmp(qgot.data(), qref.data(), qref.size() * sizeof(float)) == 0 &&
+          std::memcmp(ggot.data(), gref.data(), gref.size() * sizeof(float)) ==
+              0,
+      "the TP-rank batched writer's q/gate differs from the single-row writer");
+  const std::vector<std::pair<const __half*, const __half*>> batch_caches = {
+      {k0.get(), v0.get()}, {k1.get(), v1.get()}};
+  for (std::uint32_t t = 0; t < kTokens; ++t) {
+    const std::size_t off = std::size_t{positions[t]} * row_bytes;
+    const auto& cache = t < 2 ? batch_caches[0] : batch_caches[1];
+    for (const bool plane_v : {false, true}) {
+      const __half* batch = plane_v ? cache.second : cache.first;
+      const __half* single = plane_v ? rv.get() : rk.get();
+      Require(std::memcmp(static_cast<const std::uint8_t*>(
+                              static_cast<const void*>(batch)) +
+                              off,
+                          static_cast<const std::uint8_t*>(
+                              static_cast<const void*>(single)) +
+                              off,
+                          row_bytes) == 0,
+              "the TP-rank batched " + Name(dtype) +
+                  " writer differs from the single-row writer");
+    }
+  }
+  if (g_verbose)
+    std::printf("rank writer (%s): worst |quant - f16| %.6f\n",
+                Name(dtype).c_str(), worst);
 }
 
 // ---------------------------------------------------------------------------
@@ -1417,11 +1660,13 @@ int main(int argc, char** argv) {
     std::printf(
         "PASS prefill reader: q8_0 and q6_0 equal the documented f16 "
         "decode bit for bit\n");
-    for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
+    for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0}) {
       RankReader(dtype);
+      RankWriter(dtype);
+    }
     std::printf(
-        "PASS TP-rank prefill reader: q8_0 and q6_0 equal the documented f16 "
-        "decode bit for bit\n");
+        "PASS TP-rank readers and writers: q8_0 and q6_0 equal the documented "
+        "f16 decode bit for bit\n");
     for (const auto dtype : {qfn::KvDtype::kQ8_0, qfn::KvDtype::kQ6_0})
       Writers(dtype);
     std::printf("PASS writers: PrepareAttention rows within half a step\n");

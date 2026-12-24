@@ -10,9 +10,9 @@ numbers in `docs/internal/models/qwen4-35b-a3b/BENCHMARKS.md` were taken:
     --think off --max-pending-per-client 8 --cache-ram-bytes 2147483648 \
     --port 8080
 
-(The Qwen4 numbers require `--kv-dtype q8_0` from the Qwen4 Q8_0 K/V branch;
-this branch's Qwen4 provider has no such option and runs f16, so the numbers
-below are the historical protocol reference, not a local reproduction.)
+(The Qwen4 numbers were measured with `--kv-dtype q8_0`, which the combined
+`feat/q8-q6-kv` Qwen4 provider exposes; on older builds without that option
+they are the historical protocol reference, not a local reproduction.)
 
 then measure one cell per (decoder count, cold-prefill size):
 

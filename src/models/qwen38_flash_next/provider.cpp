@@ -46,6 +46,12 @@ std::shared_ptr<ext::TextModelRunner> CreateTpRunner(
 }
 
 }  // namespace
+
+bool ValidateOptions(const gufo::ext::ParsedOptions& options,
+                     std::string* error) {
+  qwen4exp::KvDtype dtype = qwen4exp::KvDtype::kF16;
+  return qwen4exp::ResolveKvDtypeOption(options, &dtype, error);
+}
 }  // namespace gufo::models::qwen38_flash_next
 #endif
 
@@ -67,6 +73,7 @@ void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
+      .validate_options = &gufo::models::qwen38_flash_next::ValidateOptions,
   });
   // The text provider's id: `--tp-world-size 2` finds the factory by it.
   gufo::ext::experimental::RegisterTpTextRunnerFactory(

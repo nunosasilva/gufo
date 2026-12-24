@@ -648,6 +648,16 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     AssignError(error_msg, "unknown K/V storage");
     return nullptr;
   }
+  if (!KvStorageGeometryValid(
+          options.kv_dtype, model.trunk_heads().AttentionKvDim(),
+          model.config().head_dim, model.config().rotary_dim)) {
+    AssignError(error_msg,
+                "quantized K/V rows (q8_0 or q6_0) need whole 32-value blocks "
+                "per KV head (head_dim a multiple of 32 and at most 256), a "
+                "rotary width that is a positive multiple of 64, and a q6_0 "
+                "row width divisible by 64");
+    return nullptr;
+  }
   if (model.tp_world_size() > 1 &&
       (!options.all_reduce || !options.start_reduce || !options.finish_reduce ||
        !options.reduce_status)) {
@@ -2006,20 +2016,8 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   const MixerHeads& heads = model_->trunk_heads();
   SessionStateLayout layout(kKvTileRows);
   auto& state = layout.state;
-  // The trunk's K/V rows take `KvDtype`; the MTP block's below stay f16. A
-  // quantized row is whole 32-value blocks, which Model::Load also checks --
-  // here, where the row bytes are computed, is where it has to hold. Q6_0's
-  // 4-byte row loads also need the row width divisible by 64.
-  if (options_.kv_dtype != KvDtype::kF16 &&
-      (!KvQuantizable(heads.AttentionKvDim()) ||
-       !KvQuantGeometry(c.head_dim, c.rotary_dim) ||
-       (options_.kv_dtype == KvDtype::kQ6_0 &&
-        !KvQ6Aligned(heads.AttentionKvDim()))))
-    throw std::invalid_argument(
-        "qwen4exp: quantized K/V rows (q8_0 or q6_0) need whole 32-value "
-        "blocks per KV head (head_dim a multiple of 32 and at most 256), a "
-        "rotary width that is a positive multiple of 64, and a q6_0 row "
-        "width divisible by 64");
+  // The trunk's K/V rows take `KvDtype`; the MTP block's below stay f16.
+  // Executor::Create has already validated the storage and geometry.
   const std::size_t kv_row =
       KvRowBytes(heads.AttentionKvDim(), options_.kv_dtype);
   const std::size_t index_bytes =

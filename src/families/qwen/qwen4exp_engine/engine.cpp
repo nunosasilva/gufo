@@ -185,6 +185,21 @@ std::shared_ptr<Model> Model::Load(
                                " tokens");
     return nullptr;
   }
+  if (!models::qwen4exp::KvDtypeValid(options.kv_dtype)) {
+    if (error_msg != nullptr)
+      *error_msg = "unknown K/V storage";
+    return nullptr;
+  }
+  if (!models::qwen4exp::KvStorageGeometryValid(
+          options.kv_dtype, c.AttentionKvDim(), c.head_dim, c.rotary_dim)) {
+    if (error_msg != nullptr)
+      *error_msg =
+          "quantized K/V storage (q8_0 or q6_0) needs whole 32-value blocks "
+          "per KV head (head_dim a multiple of 32 and at most 256), a rotary "
+          "width that is a positive multiple of 64, and a q6_0 row width "
+          "divisible by 64";
+    return nullptr;
+  }
   try {
     m->vision_ =
         qwen::vision::Encoder::Open(m->source_->VisionPath(model_path),
@@ -314,24 +329,6 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
-  if (!models::qwen4exp::KvDtypeValid(options.kv_dtype)) {
-    if (error_msg != nullptr)
-      *error_msg = "unknown K/V storage";
-    return nullptr;
-  }
-  if (options.kv_dtype != KvDtype::kF16 &&
-      (!models::qwen4exp::KvQuantizable(c.AttentionKvDim()) ||
-       !models::qwen4exp::KvQuantGeometry(c.head_dim, c.rotary_dim) ||
-       (options.kv_dtype == KvDtype::kQ6_0 &&
-        !models::qwen4exp::KvQ6Aligned(c.AttentionKvDim())))) {
-    if (error_msg != nullptr)
-      *error_msg =
-          "quantized K/V storage (q8_0 or q6_0) needs whole 32-value blocks "
-          "per KV head (head_dim a multiple of 32 and at most 256), a rotary "
-          "width that is a positive multiple of 64, and a q6_0 row width "
-          "divisible by 64";
-    return nullptr;
-  }
   rocm::Executor::Options exec;
   exec.narrow_batch = m->PrefillThroughCapacity();
   // A TP=2 prompt pass is at most two narrow batches, whose exchanges

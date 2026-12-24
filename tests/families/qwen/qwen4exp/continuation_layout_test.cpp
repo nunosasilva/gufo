@@ -181,6 +181,10 @@ void CheckKvStorage() {
               qfn::KvRowBytes(512, qfn::KvDtype::kQ6_0) == 416 &&
               qfn::KvRowBytes(512, qfn::KvDtype::kF16) == 1024,
           "the row width of a 512-value plane is wrong");
+  Reject([&] {
+    qfn::ContinuationLayout bad(c, false, 100000, 8, 0, 1,
+                                static_cast<qfn::KvDtype>(3));
+  });
   const qfn::ContinuationLayout half_q6(c, true, 100000, 8, 0, 2,
                                         qfn::KvDtype::kQ6_0);
   for (const auto& component : half_q6.Components()) {

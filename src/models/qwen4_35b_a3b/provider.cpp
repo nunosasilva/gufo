@@ -38,6 +38,12 @@ int RunChat(const ext::TextPromptOptions& opt, const core::GgufReader& reader,
 }
 
 }  // namespace
+
+bool ValidateOptions(const gufo::ext::ParsedOptions& options,
+                     std::string* error) {
+  qwen4exp::KvDtype dtype = qwen4exp::KvDtype::kF16;
+  return qwen4exp::ResolveKvDtypeOption(options, &dtype, error);
+}
 }  // namespace gufo::models::qwen4_35b_a3b
 #endif
 
@@ -57,6 +63,7 @@ void qwen4_35b_a3b_provider_register(gufo::ext::Registry& registry) {
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
+      .validate_options = &gufo::models::qwen4_35b_a3b::ValidateOptions,
   });
 #endif
 }

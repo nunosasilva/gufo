@@ -5,6 +5,7 @@ A minimal qwen4exp GGUF claims the Qwen4 provider, so the CLI reaches the
 driver with the option delivered. An unknown --kv-dtype must be refused by
 the driver's option validation; a valid one must reach Model::Load (and fail
 there on the fixture's missing metadata, not on the option)."""
+import os
 import pathlib
 import struct
 import subprocess
@@ -97,4 +98,32 @@ with tempfile.TemporaryDirectory() as temporary:
                 raise AssertionError(
                     f"{command} refused a valid --kv-dtype {valid}:\n{combined}"
                 )
+    # A missing catalog model takes serve's check-only path before any
+    # download; an invalid value must be refused there too, without touching
+    # the network or the model store.
+    env = os.environ.copy()
+    env["HOME"] = str(pathlib.Path(temporary) / "home")
+    env["XDG_DATA_HOME"] = str(pathlib.Path(temporary) / "data")
+    env["XDG_CACHE_HOME"] = str(pathlib.Path(temporary) / "cache")
+    missing = subprocess.run(
+        [
+            binary,
+            "serve",
+            "llm",
+            "--model",
+            "qwen4-35b-a3b-q4",
+            "--kv-dtype",
+            "q4_0",
+        ],
+        text=True,
+        capture_output=True,
+        timeout=60,
+        env=env,
+    )
+    combined = missing.stdout + missing.stderr
+    if missing.returncode != 2 or OPTION_ERROR not in combined:
+        raise AssertionError(
+            "serve check-only did not refuse an unknown --kv-dtype before "
+            f"download:\n{combined}"
+        )
     print("prompt/chat/serve/bench resolve --kv-dtype before model load")

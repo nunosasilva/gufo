@@ -2,7 +2,8 @@
 // Use the production CLI for generation and the session test for replay.
 //
 // gpu_probe --model FIRST_SHARD.gguf --prompt TEXT [--reference]
-//           [--batch T] [--context N] [--yarn-factor F] [--dump logits.bin]
+//           [--batch T] [--context N] [--yarn-factor F]
+//           [--kv-dtype f16|q8_0|q6_0] [--dump logits.bin]
 //           [--logit-rows N] [--nll nll.bin]
 //           [--kld-base base.kld --kld-out rows.bin]
 // The dump holds the last 64 rows of the final prefill pass, or with
